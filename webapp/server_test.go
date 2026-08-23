@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -13,7 +14,10 @@ import (
 func TestTaskAPIUsesDefaultAndExplicitVideoDirectories(t *testing.T) {
 	store := testStore(t)
 	runner := NewRunner(store, config.NewConfig("ifdian.net", "/data", "/cookies.txt"), "", "")
-	runner.baseConfig.VideoDir = "/videos/default"
+	videoRoot := t.TempDir()
+	defaultDir := filepath.Join(videoRoot, "default")
+	customDir := filepath.Join(videoRoot, "custom")
+	runner.baseConfig.VideoDir = defaultDir
 	handler := NewServer(store, runner, "test").Handler()
 
 	create := func(body string) Task {
@@ -32,8 +36,8 @@ func TestTaskAPIUsesDefaultAndExplicitVideoDirectories(t *testing.T) {
 	}
 
 	first := create(`{"album_url":"https://ifdian.net/album/11111111111111111111111111111111","interval_minutes":60,"enabled":false}`)
-	second := create(`{"album_url":"https://ifdian.net/album/22222222222222222222222222222222","video_dir":"/videos/custom","interval_minutes":60,"enabled":false}`)
-	if first.VideoDir != "/videos/default" || second.VideoDir != "/videos/custom" {
+	second := create(`{"album_url":"https://ifdian.net/album/22222222222222222222222222222222","video_dir":"` + customDir + `","interval_minutes":60,"enabled":false}`)
+	if first.VideoDir != defaultDir || second.VideoDir != customDir {
 		t.Fatalf("unexpected API directories: first=%q second=%q", first.VideoDir, second.VideoDir)
 	}
 }
@@ -68,7 +72,7 @@ func TestCreatorPlanDiscoveryAndTaskCreationAPI(t *testing.T) {
 		t.Fatalf("discover failed: status=%d body=%s", discoverResponse.Code, discoverResponse.Body.String())
 	}
 
-	body := `{"name":"creator plan","source_type":"creator_plan","source_url":"https://ifdian.net/a/520Labula_","plan_id":"` + planID + `","video_dir":"/videos/labula","interval_minutes":60,"enabled":false}`
+	body := `{"name":"creator plan","source_type":"creator_plan","source_url":"https://ifdian.net/a/520Labula_","plan_id":"` + planID + `","video_dir":"` + filepath.Join(t.TempDir(), "labula") + `","interval_minutes":60,"enabled":false}`
 	create := httptest.NewRequest(http.MethodPost, "/api/tasks", strings.NewReader(body))
 	createResponse := httptest.NewRecorder()
 	handler.ServeHTTP(createResponse, create)

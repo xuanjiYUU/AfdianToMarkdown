@@ -2,6 +2,7 @@ package webapp
 
 import (
 	"AfdianToMarkdown/afdian"
+	"AfdianToMarkdown/storage"
 	"context"
 	"database/sql"
 	"embed"
@@ -172,6 +173,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if err := ValidateTaskInput(&input); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := storage.EnsureVideoDirectoryWritable(input.VideoDir); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("下载目录不可写，请检查目录属主和权限: %w", err))
+		return
+	}
 	task, err := s.store.CreateTask(input)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -202,21 +211,24 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if err := ValidateTaskInput(&input); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	if s.runner.Status().RunningTaskID == id {
 		existing, getErr := s.store.GetTask(id)
 		if getErr != nil {
 			writeStoreError(w, getErr)
 			return
 		}
-		candidate := input
-		if validateErr := ValidateTaskInput(&candidate); validateErr != nil {
-			writeError(w, http.StatusBadRequest, validateErr)
-			return
-		}
-		if candidate.AlbumURL != existing.AlbumURL || candidate.VideoDir != existing.VideoDir {
+		if input.AlbumURL != existing.AlbumURL || input.VideoDir != existing.VideoDir {
 			writeError(w, http.StatusConflict, errors.New("任务运行时不能更换相册或下载目录"))
 			return
 		}
+	}
+	if err := storage.EnsureVideoDirectoryWritable(input.VideoDir); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("下载目录不可写，请检查目录属主和权限: %w", err))
+		return
 	}
 	task, err := s.store.UpdateTask(id, input)
 	if err != nil {

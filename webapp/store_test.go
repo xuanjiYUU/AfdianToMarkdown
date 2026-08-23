@@ -2,10 +2,38 @@ package webapp
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestListFailedPostsReturnsEntireRetrySnapshot(t *testing.T) {
+	store := testStore(t)
+	task, err := store.CreateTask(TaskInput{
+		AlbumURL: "https://ifdian.net/album/abababababababababababababababab",
+		VideoDir: t.TempDir(), IntervalMinutes: 60, Enabled: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < 125; index++ {
+		id := fmt.Sprintf("post-%03d", index)
+		if err := store.UpsertSeenPost(SeenPost{TaskID: task.ID, PostID: id, Title: id, Status: "failed", LastError: "test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.UpsertSeenPost(SeenPost{TaskID: task.ID, PostID: "done", Title: "done", Status: "downloaded"}); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := store.ListFailedPosts(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failed) != 125 {
+		t.Fatalf("expected all 125 failed posts, got %d", len(failed))
+	}
+}
 
 func TestStoreMigratesDownloadDelayForExistingDatabase(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy.db")

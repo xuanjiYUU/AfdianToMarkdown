@@ -450,12 +450,9 @@ func (s *Store) UpsertSeenPost(post SeenPost) error {
 	return err
 }
 
-func (s *Store) ListFailedPosts(taskID int64, limit int) ([]SeenPost, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 100
-	}
+func (s *Store) ListFailedPosts(taskID int64) ([]SeenPost, error) {
 	rows, err := s.db.Query(`SELECT task_id, post_id, title, post_url, publish_time, status, video_path, last_error
-		FROM seen_posts WHERE task_id=? AND status='failed' ORDER BY updated_at LIMIT ?`, taskID, limit)
+		FROM seen_posts WHERE task_id=? AND status='failed' ORDER BY updated_at`, taskID)
 	if err != nil {
 		return nil, err
 	}

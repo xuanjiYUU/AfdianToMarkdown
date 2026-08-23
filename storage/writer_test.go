@@ -132,3 +132,27 @@ func TestScanExistingVideosCreatesDirectory(t *testing.T) {
 		t.Fatalf("expected video directory to be created: %v", err)
 	}
 }
+
+func TestEnsureVideoDirectoryWritableCreatesAndCleansProbe(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "new", "videos")
+	if err := EnsureVideoDirectoryWritable(dir); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("write probe should be removed, found %d entries", len(entries))
+	}
+}
+
+func TestEnsureVideoDirectoryWritableRejectsFilePath(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(filePath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureVideoDirectoryWritable(filePath); err == nil {
+		t.Fatal("expected a file path to fail the directory write preflight")
+	}
+}

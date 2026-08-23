@@ -5,6 +5,7 @@ import (
 	"AfdianToMarkdown/config"
 	"AfdianToMarkdown/utils"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -344,6 +345,41 @@ func ScanExistingVideos(videoDir string) (map[string]string, error) {
 		return nil
 	})
 	return videos, err
+}
+
+// EnsureVideoDirectoryWritable verifies the exact operations required by the
+// atomic downloader: create, close, rename, and remove a file in videoDir.
+// Some NAS mounts expose ACL metadata that is not actually enforced, so a
+// mode-bit inspection alone is not a reliable preflight.
+func EnsureVideoDirectoryWritable(videoDir string) error {
+	if strings.TrimSpace(videoDir) == "" {
+		return errors.New("video directory is empty")
+	}
+	if err := os.MkdirAll(videoDir, 0o755); err != nil {
+		return fmt.Errorf("create video directory: %w", err)
+	}
+
+	probe, err := os.CreateTemp(videoDir, ".afdian-write-probe-*")
+	if err != nil {
+		return fmt.Errorf("create file in video directory: %w", err)
+	}
+	probePath := probe.Name()
+	cleanupPath := probePath
+	defer func() { _ = os.Remove(cleanupPath) }()
+	if err := probe.Close(); err != nil {
+		return fmt.Errorf("close file in video directory: %w", err)
+	}
+
+	renamedPath := probePath + ".renamed"
+	if err := os.Rename(probePath, renamedPath); err != nil {
+		return fmt.Errorf("rename file in video directory: %w", err)
+	}
+	cleanupPath = renamedPath
+	if err := os.Remove(renamedPath); err != nil {
+		return fmt.Errorf("remove file in video directory: %w", err)
+	}
+	cleanupPath = ""
+	return nil
 }
 
 func articleKey(name string) string {

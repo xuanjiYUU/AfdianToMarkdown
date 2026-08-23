@@ -293,6 +293,10 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 	}
 	cfg := *r.baseConfig
 	cfg.VideoDir = task.VideoDir
+	r.setActivity("checking_directory", "正在检查下载目录写入权限", "")
+	if err := storage.EnsureVideoDirectoryWritable(cfg.VideoDir); err != nil {
+		return fmt.Errorf("下载目录不可写，请检查目录属主和权限: %w", err)
+	}
 	r.setActivity("scanning_files", "正在扫描下载目录中的已有视频", "")
 	videos, err := storage.ScanExistingVideos(cfg.VideoDir)
 	if err != nil {
@@ -301,7 +305,7 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 	cfg.ExistingVideos = videos
 	converter := md.NewConverter("", true, nil)
 
-	failedPosts, err := r.store.ListFailedPosts(task.ID, 100)
+	failedPosts, err := r.store.ListFailedPosts(task.ID)
 	if err != nil {
 		return fmt.Errorf("读取失败重试队列: %w", err)
 	}
