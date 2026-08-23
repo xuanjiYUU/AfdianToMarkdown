@@ -30,6 +30,7 @@ h2 { font-size: 24px; letter-spacing: -0.02em; }
 .button.primary:hover { background: #84f0d0; }
 .button.secondary { border-color: var(--line); background: var(--panel); }
 .button.danger { color: var(--danger); border-color: #573039; background: #23161a; }
+.button.warning { color: var(--warning); border-color: #66532c; background: #261f12; }
 .button.small { padding: 7px 10px; font-size: 13px; }
 .service-pill { display: flex; align-items: center; gap: 8px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 9px 13px; font-size: 13px; }
 .service-pill span { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 12px currentColor; }
@@ -54,6 +55,7 @@ main { max-width: 1440px; margin: 0 auto; padding: 0 36px 64px; }
 .badge.success, .badge.enabled { color: var(--accent); border-color: #285e52; }
 .badge.running { color: var(--blue); border-color: #31567a; }
 .badge.failed, .badge.partial { color: var(--danger); border-color: #633943; }
+.badge.paused { color: var(--warning); border-color: #66532c; }
 .task-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 18px 0; }
 .metric { padding: 11px; background: #0e141b; border-radius: 9px; }
 .metric span { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; }

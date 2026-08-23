@@ -2,6 +2,7 @@ package webapp
 
 import (
 	"AfdianToMarkdown/config"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -40,5 +41,34 @@ func TestTaskAPIUsesDefaultAndExplicitVideoDirectories(t *testing.T) {
 func TestPostIDFromURL(t *testing.T) {
 	if got := postIDFromURL("https://ifdian.net/album/abc/post-123"); got != "post-123" {
 		t.Fatalf("unexpected post id: %q", got)
+	}
+}
+
+func TestPauseTaskAPI(t *testing.T) {
+	store := testStore(t)
+	task, err := store.CreateTask(TaskInput{
+		AlbumURL: "https://ifdian.net/album/33333333333333333333333333333333",
+		VideoDir: "/videos/pause", IntervalMinutes: 60, Enabled: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := NewRunner(store, config.NewConfig("ifdian.net", "/data", "/cookies.txt"), "", "")
+	runCtx, cancel := context.WithCancel(context.Background())
+	runner.runningID = task.ID
+	runner.runningCancel = cancel
+	handler := NewServer(store, runner, "test").Handler()
+
+	request := httptest.NewRequest(http.MethodPost, "/api/tasks/"+"1"+"/pause", strings.NewReader(`{}`))
+	request.SetPathValue("id", "1")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("pause failed: status=%d body=%s", response.Code, response.Body.String())
+	}
+	select {
+	case <-runCtx.Done():
+	default:
+		t.Fatal("pause endpoint did not cancel the running context")
 	}
 }

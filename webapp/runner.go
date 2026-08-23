@@ -6,6 +6,7 @@ import (
 	"AfdianToMarkdown/storage"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -23,15 +24,19 @@ type RunnerStatus struct {
 }
 
 type Runner struct {
-	store        *Store
-	baseConfig   *config.Config
-	cookieString string
-	authToken    string
-	queue        chan int64
-	mu           sync.Mutex
-	queued       map[int64]struct{}
-	runningID    int64
+	store         *Store
+	baseConfig    *config.Config
+	cookieString  string
+	authToken     string
+	queue         chan int64
+	mu            sync.Mutex
+	queued        map[int64]struct{}
+	runningID     int64
+	runningCancel context.CancelFunc
+	wg            sync.WaitGroup
 }
+
+var ErrTaskNotRunning = errors.New("任务当前没有在运行")
 
 func NewRunner(store *Store, cfg *config.Config, cookieString, authToken string) *Runner {
 	return &Runner{
@@ -45,8 +50,32 @@ func NewRunner(store *Store, cfg *config.Config, cookieString, authToken string)
 }
 
 func (r *Runner) Start(ctx context.Context) {
-	go r.worker(ctx)
-	go r.scheduler(ctx)
+	if err := r.store.RecoverInterruptedRuns(); err != nil {
+		slog.Error("恢复中断任务状态失败", "error", err)
+	}
+	r.wg.Add(2)
+	go func() {
+		defer r.wg.Done()
+		r.worker(ctx)
+	}()
+	go func() {
+		defer r.wg.Done()
+		r.scheduler(ctx)
+	}()
+}
+
+func (r *Runner) Wait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (r *Runner) Status() RunnerStatus {
@@ -63,6 +92,19 @@ func (r *Runner) Trigger(taskID int64) error {
 		return err
 	}
 	r.enqueue(taskID)
+	return nil
+}
+
+func (r *Runner) Pause(taskID int64) error {
+	if _, err := r.store.GetTask(taskID); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.runningID != taskID || r.runningCancel == nil {
+		return ErrTaskNotRunning
+	}
+	r.runningCancel()
 	return nil
 }
 
@@ -115,12 +157,16 @@ func (r *Runner) worker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case taskID := <-r.queue:
+			runCtx, cancel := context.WithCancel(ctx)
 			r.mu.Lock()
 			r.runningID = taskID
+			r.runningCancel = cancel
 			r.mu.Unlock()
-			r.runTask(ctx, taskID)
+			r.runTask(runCtx, taskID)
+			cancel()
 			r.mu.Lock()
 			r.runningID = 0
+			r.runningCancel = nil
 			delete(r.queued, taskID)
 			r.mu.Unlock()
 		}
@@ -145,7 +191,11 @@ func (r *Runner) runTask(ctx context.Context, taskID int64) {
 	r.log(task, runID, "info", "run_start", fmt.Sprintf("开始检查相册，模式：%s", scanMode(task.FullScanDone)), "")
 
 	status, message := "success", "检查完成"
-	if err := r.executeTask(ctx, task, runID, &stats, &fullScanDone); err != nil {
+	if err := r.executeTask(ctx, task, runID, &stats, &fullScanDone); errors.Is(err, context.Canceled) {
+		status = "paused"
+		message = "已暂停当前工作"
+		r.log(task, runID, "info", "run_paused", message, "")
+	} else if err != nil {
 		status = "failed"
 		message = err.Error()
 		stats.Failed++
@@ -154,7 +204,7 @@ func (r *Runner) runTask(ctx context.Context, taskID int64) {
 		status = "partial"
 		message = fmt.Sprintf("检查完成，%d 项失败，将在下次重试", stats.Failed)
 	}
-	if status != "failed" {
+	if status != "failed" && status != "paused" {
 		message = fmt.Sprintf("检查 %d，新发现 %d，下载 %d，跳过 %d，无视频 %d，失败 %d",
 			stats.CheckedPosts, stats.NewPosts, stats.Downloaded, stats.Skipped, stats.NoVideo, stats.Failed)
 		r.log(task, runID, "info", "run_finish", message, "")
@@ -184,14 +234,19 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 		return fmt.Errorf("读取失败重试队列: %w", err)
 	}
 	for _, cached := range failedPosts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		post := afdian.Post{Name: cached.Title, Url: cached.PostURL}
 		if published, err := time.Parse(time.RFC3339Nano, cached.PublishTime); err == nil {
 			post.PublishTime = published
 		}
-		r.processPost(task, runID, &cfg, converter, post, cached.PostID, stats)
+		if err := r.processPost(ctx, task, runID, &cfg, converter, post, cached.PostID, stats); err != nil {
+			return err
+		}
 	}
 
-	info, err := afdian.GetAlbumInfo(&cfg, task.AlbumID, r.cookieString)
+	info, err := afdian.GetAlbumInfoContext(ctx, &cfg, task.AlbumID, r.cookieString)
 	if err != nil {
 		return fmt.Errorf("读取相册信息失败: %w", err)
 	}
@@ -208,7 +263,7 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 		if initialScan && offset >= info.PostCount {
 			break
 		}
-		posts, err := afdian.GetAlbumPostPage(&cfg, task.AlbumID, r.cookieString, offset, "desc")
+		posts, err := afdian.GetAlbumPostPageContext(ctx, &cfg, task.AlbumID, r.cookieString, offset, "desc")
 		if err != nil {
 			return fmt.Errorf("读取相册第 %d 页失败: %w", offset/10+1, err)
 		}
@@ -217,6 +272,9 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 		}
 		unseenOnPage := 0
 		for _, post := range posts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			postID := postIDFromURL(post.Url)
 			if postID == "" {
 				continue
@@ -236,13 +294,17 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 			}
 			unseenOnPage++
 			stats.NewPosts++
-			r.processPost(task, runID, &cfg, converter, post, postID, stats)
+			if err := r.processPost(ctx, task, runID, &cfg, converter, post, postID, stats); err != nil {
+				return err
+			}
 		}
 		if !initialScan && unseenOnPage == 0 {
 			r.log(task, runID, "info", "cache_boundary", fmt.Sprintf("第 %d 页全部已缓存，停止继续翻页", offset/10+1), "")
 			break
 		}
-		time.Sleep(time.Duration(afdian.DelayMs) * time.Millisecond)
+		if err := waitContext(ctx, time.Duration(afdian.DelayMs)*time.Millisecond); err != nil {
+			return err
+		}
 	}
 	if initialScan {
 		*fullScanDone = true
@@ -250,7 +312,10 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 	return nil
 }
 
-func (r *Runner) processPost(task Task, runID int64, cfg *config.Config, converter *md.Converter, post afdian.Post, postID string, stats *RunStats) {
+func (r *Runner) processPost(ctx context.Context, task Task, runID int64, cfg *config.Config, converter *md.Converter, post afdian.Post, postID string, stats *RunStats) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	seen := SeenPost{
 		TaskID:      task.ID,
 		PostID:      postID,
@@ -262,37 +327,51 @@ func (r *Runner) processPost(task Task, runID int64, cfg *config.Config, convert
 		seen.Status = "skipped_existing"
 		seen.VideoPath = existing
 		stats.Skipped++
-		_ = r.store.UpsertSeenPost(seen)
+		if err := r.store.UpsertSeenPost(seen); err != nil {
+			return err
+		}
 		r.log(task, runID, "info", "skip_existing", "已存在同标题视频，跳过", post.Name)
-		return
+		return nil
 	}
 
-	_, _, videoURL, err := afdian.GetPostContent(cfg, post.Url, r.authToken, converter)
+	_, _, videoURL, err := afdian.GetPostContentContext(ctx, cfg, post.Url, r.authToken, converter)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if err != nil {
 		seen.Status = "failed"
 		seen.LastError = err.Error()
 		stats.Failed++
-		_ = r.store.UpsertSeenPost(seen)
+		if storeErr := r.store.UpsertSeenPost(seen); storeErr != nil {
+			return storeErr
+		}
 		r.log(task, runID, "error", "post_failed", err.Error(), post.Name)
-		return
+		return nil
 	}
 	if videoURL == "" {
 		seen.Status = "no_video"
 		stats.NoVideo++
-		_ = r.store.UpsertSeenPost(seen)
+		if err := r.store.UpsertSeenPost(seen); err != nil {
+			return err
+		}
 		r.log(task, runID, "debug", "no_video", "帖子不包含视频，已缓存", post.Name)
-		return
+		return nil
 	}
 
 	pseudoPath := filepath.Join(cfg.DataDir, ".web", fmt.Sprintf("task-%d.md", task.ID))
-	local, skipped, err := storage.DownloadVideoIfMissing(cfg, pseudoPath, post.Name, videoURL)
+	local, skipped, err := storage.DownloadVideoIfMissingContext(ctx, cfg, pseudoPath, post.Name, videoURL)
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
 	if err != nil {
 		seen.Status = "failed"
 		seen.LastError = err.Error()
 		stats.Failed++
-		_ = r.store.UpsertSeenPost(seen)
+		if storeErr := r.store.UpsertSeenPost(seen); storeErr != nil {
+			return storeErr
+		}
 		r.log(task, runID, "error", "download_failed", err.Error(), post.Name)
-		return
+		return nil
 	}
 	seen.VideoPath = local
 	if skipped {
@@ -303,9 +382,26 @@ func (r *Runner) processPost(task Task, runID int64, cfg *config.Config, convert
 		seen.Status = "downloaded"
 		stats.Downloaded++
 		r.log(task, runID, "info", "downloaded", fmt.Sprintf("下载完成：%s", local), post.Name)
-		afdian.MediaDownloadDelay()
+		if err := r.store.UpsertSeenPost(seen); err != nil {
+			return err
+		}
+		if err := afdian.MediaDownloadDelayContext(ctx); err != nil {
+			return err
+		}
+		return nil
 	}
-	_ = r.store.UpsertSeenPost(seen)
+	return r.store.UpsertSeenPost(seen)
+}
+
+func waitContext(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (r *Runner) log(task Task, runID int64, level, event, message, postTitle string) {

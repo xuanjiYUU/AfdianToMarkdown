@@ -30,7 +30,7 @@ function relativeTime(value) {
 }
 
 function statusLabel(status) {
-  return ({ never: '未运行', running: '运行中', success: '正常', partial: '部分失败', failed: '失败' })[status] || status || '未知';
+  return ({ never: '未运行', running: '运行中', paused: '已暂停', success: '正常', partial: '部分失败', failed: '失败' })[status] || status || '未知';
 }
 
 async function loadAll(showError = false) {
@@ -92,9 +92,10 @@ function renderTasks() {
       <p class="task-path" title="${escapeHTML(task.video_dir)}">下载到：${escapeHTML(task.video_dir)}</p>
       <p class="task-message">${escapeHTML(task.last_message || (task.full_scan_done ? '增量缓存已就绪' : '等待首次扫描'))}<br><small>上次：${formatTime(task.last_run_at)}</small></p>
       <div class="task-actions">
+        ${running ? `<button class="button small warning" data-action="pause-current" data-id="${task.id}">暂停当前工作</button>` : ''}
         <button class="button small primary" data-action="run" data-id="${task.id}" ${running ? 'disabled' : ''}>立即检查</button>
         <button class="button small secondary" data-action="edit" data-id="${task.id}" ${running ? 'disabled' : ''}>编辑</button>
-        <button class="button small secondary" data-action="toggle" data-id="${task.id}">${task.enabled ? '暂停' : '启用'}</button>
+        <button class="button small secondary" data-action="toggle" data-id="${task.id}">${task.enabled ? '暂停定时' : '启用定时'}</button>
         <button class="button small danger" data-action="delete" data-id="${task.id}" ${running ? 'disabled' : ''}>删除</button>
       </div>
     </article>`;
@@ -158,6 +159,7 @@ async function taskAction(event) {
   try {
     if (button.dataset.action === 'edit') return openTaskDialog(task);
     if (button.dataset.action === 'run') { await api(`/api/tasks/${task.id}/run`, { method: 'POST', body: '{}' }); toast('任务已加入队列'); }
+    if (button.dataset.action === 'pause-current') { await api(`/api/tasks/${task.id}/pause`, { method: 'POST', body: '{}' }); toast('正在暂停当前工作'); }
     if (button.dataset.action === 'toggle') {
       await api(`/api/tasks/${task.id}`, { method: 'PUT', body: JSON.stringify({ name: task.name, album_url: task.album_url, video_dir: task.video_dir, interval_minutes: task.interval_minutes, enabled: !task.enabled, run_now: false }) });
       toast(task.enabled ? '任务已暂停' : '任务已启用');

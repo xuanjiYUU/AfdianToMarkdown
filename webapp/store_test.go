@@ -90,3 +90,32 @@ func TestFinishRunRespectsTaskPausedDuringRun(t *testing.T) {
 		t.Fatalf("bad updated timestamp: %v", err)
 	}
 }
+
+func TestRecoverInterruptedRuns(t *testing.T) {
+	store := testStore(t)
+	task, err := store.CreateTask(TaskInput{
+		AlbumURL: "https://ifdian.net/album/cccccccccccccccccccccccccccccccc",
+		VideoDir: "/videos/recover", IntervalMinutes: 10, Enabled: true, RunNow: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := store.StartRun(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecoverInterruptedRuns(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastStatus != "paused" || got.NextRunAt == "" {
+		t.Fatalf("unexpected recovered task: %#v", got)
+	}
+	runs, err := store.ListRuns(task.ID, 1)
+	if err != nil || len(runs) != 1 || runs[0].ID != runID || runs[0].Status != "paused" || runs[0].FinishedAt == "" {
+		t.Fatalf("unexpected recovered run: %#v err=%v", runs, err)
+	}
+}

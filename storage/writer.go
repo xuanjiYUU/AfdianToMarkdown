@@ -148,6 +148,10 @@ func renderMedia(cfg *config.Config, filePath, articleName, mediaUrl, label stri
 }
 
 func downloadMediaFile(cfg *config.Config, filePath, articleName, mediaUrl, label string) (local string, skipped bool, err error) {
+	return downloadMediaFileContext(context.Background(), cfg, filePath, articleName, mediaUrl, label)
+}
+
+func downloadMediaFileContext(ctx context.Context, cfg *config.Config, filePath, articleName, mediaUrl, label string) (local string, skipped bool, err error) {
 	if mediaUrl == "" {
 		return "", false, nil
 	}
@@ -191,7 +195,8 @@ func downloadMediaFile(cfg *config.Config, filePath, articleName, mediaUrl, labe
 		URL(mediaUrl).
 		Header("user-agent", afdian.ChromeUserAgent).
 		ToFile(localFilePath).
-		Fetch(context.Background()); err != nil {
+		Fetch(ctx); err != nil {
+		_ = os.Remove(localFilePath)
 		return "", false, err
 	}
 	if label == "video" {
@@ -272,4 +277,9 @@ func FindExistingVideo(cfg *config.Config, articleName string) (string, bool) {
 // DownloadVideoIfMissing 下载单个视频；已有同标题视频时返回 skipped=true。
 func DownloadVideoIfMissing(cfg *config.Config, filePath, articleName, videoURL string) (local string, skipped bool, err error) {
 	return downloadMediaFile(cfg, filePath, articleName, videoURL, "video")
+}
+
+// DownloadVideoIfMissingContext 下载单个视频，并允许取消进行中的 HTTP 请求。
+func DownloadVideoIfMissingContext(ctx context.Context, cfg *config.Config, filePath, articleName, videoURL string) (local string, skipped bool, err error) {
+	return downloadMediaFileContext(ctx, cfg, filePath, articleName, videoURL, "video")
 }

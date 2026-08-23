@@ -280,6 +280,53 @@ func (s *Store) StartRun(taskID int64) (int64, error) {
 	return runID, err
 }
 
+// RecoverInterruptedRuns repairs state left behind when the service stopped mid-run.
+func (s *Store) RecoverInterruptedRuns() error {
+	now := time.Now().UTC()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`SELECT id, enabled, interval_minutes FROM tasks WHERE last_status='running'`)
+	if err != nil {
+		return err
+	}
+	type interruptedTask struct {
+		id              int64
+		enabled         bool
+		intervalMinutes int
+	}
+	var tasks []interruptedTask
+	for rows.Next() {
+		var task interruptedTask
+		var enabled int
+		if err := rows.Scan(&task.id, &enabled, &task.intervalMinutes); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		task.enabled = enabled != 0
+		tasks = append(tasks, task)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE runs SET status='paused', finished_at=?, message='服务停止，任务已中断' WHERE status='running'`, now.Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		next := ""
+		if task.enabled {
+			next = now.Add(time.Duration(task.intervalMinutes) * time.Minute).Format(time.RFC3339Nano)
+		}
+		if _, err := tx.Exec(`UPDATE tasks SET last_status='paused', last_message='上次运行因服务停止而中断', next_run_at=?, updated_at=? WHERE id=?`,
+			next, now.Format(time.RFC3339Nano), task.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) FinishRun(task Task, runID int64, status, message string, stats RunStats, fullScanDone bool) error {
 	now := time.Now().UTC()
 	tx, err := s.db.Begin()

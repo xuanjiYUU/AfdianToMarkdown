@@ -3,6 +3,7 @@ package afdian
 import (
 	"AfdianToMarkdown/config"
 	"AfdianToMarkdown/utils"
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -93,10 +94,14 @@ type AlbumInfo struct {
 
 // GetAlbumInfo 获取作品集元信息（作者、名称、文章数）
 func GetAlbumInfo(cfg *config.Config, albumId string, cookieString string) (*AlbumInfo, error) {
+	return GetAlbumInfoContext(context.Background(), cfg, albumId, cookieString)
+}
+
+func GetAlbumInfoContext(ctx context.Context, cfg *config.Config, albumId string, cookieString string) (*AlbumInfo, error) {
 	apiUrl := fmt.Sprintf("%s/api/user/get-album-info?album_id=%s", cfg.HostUrl, albumId)
 	referer := fmt.Sprintf("%s/album/%s", cfg.HostUrl, albumId)
 
-	body, err := NewRequestGet(cfg.Host, apiUrl, cookieString, referer)
+	body, err := NewRequestGetContext(ctx, cfg.Host, apiUrl, cookieString, referer)
 	if err != nil {
 		return nil, err
 	}
@@ -109,9 +114,13 @@ func GetAlbumInfo(cfg *config.Config, albumId string, cookieString string) (*Alb
 
 // GetAlbumPostPage 获取作品集的一页文章列表
 func GetAlbumPostPage(cfg *config.Config, albumId string, cookieString string, lastRank int64, rankOrder string) ([]Post, error) {
+	return GetAlbumPostPageContext(context.Background(), cfg, albumId, cookieString, lastRank, rankOrder)
+}
+
+func GetAlbumPostPageContext(ctx context.Context, cfg *config.Config, albumId string, cookieString string, lastRank int64, rankOrder string) ([]Post, error) {
 	referer := fmt.Sprintf("%s/album/%s", cfg.HostUrl, albumId)
 	apiUrl := fmt.Sprintf("%s/api/user/get-album-post?album_id=%s&lastRank=%d&rankOrder=%s&rankField=rank", cfg.HostUrl, albumId, lastRank, rankOrder)
-	body, err := NewRequestGet(cfg.Host, apiUrl, cookieString, referer)
+	body, err := NewRequestGetContext(ctx, cfg.Host, apiUrl, cookieString, referer)
 	if err != nil {
 		return nil, err
 	}
@@ -142,6 +151,10 @@ func GetAlbumPostPage(cfg *config.Config, albumId string, cookieString string, l
 
 // GetPostContent 获取文章正文内容、音频和视频地址
 func GetPostContent(cfg *config.Config, articleUrl string, authToken string, converter *md.Converter) (content string, audio string, video string, err error) {
+	return GetPostContentContext(context.Background(), cfg, articleUrl, authToken, converter)
+}
+
+func GetPostContentContext(ctx context.Context, cfg *config.Config, articleUrl string, authToken string, converter *md.Converter) (content string, audio string, video string, err error) {
 	//在album内的： https://afdian.com/api/post/get-detail?post_id={post_id}&album_id={album_id}
 	//在album外的： https://afdian.com/api/post/get-detail?post_id={post_id}&album_id=
 	slog.Info("articleUrl:", "url", articleUrl)
@@ -153,7 +166,7 @@ func GetPostContent(cfg *config.Config, articleUrl string, authToken string, con
 		apiUrl = fmt.Sprintf("%s/api/post/get-detail?post_id=%s&album_id=", cfg.HostUrl, splitUrl[len(splitUrl)-1])
 	}
 	slog.Debug("Get article content apiUrl:", "url", apiUrl)
-	body, err := NewRequestGet(cfg.Host, apiUrl, authToken, articleUrl)
+	body, err := NewRequestGetContext(ctx, cfg.Host, apiUrl, authToken, articleUrl)
 	if err != nil {
 		return "", "", "", err
 	}

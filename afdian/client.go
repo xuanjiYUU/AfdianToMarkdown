@@ -33,6 +33,11 @@ var (
 
 // MediaDownloadDelay 媒体下载间的随机等待（5~15s + 抖动），避免触发限流
 func MediaDownloadDelay() {
+	_ = MediaDownloadDelayContext(context.Background())
+}
+
+// MediaDownloadDelayContext 媒体下载间等待，并允许 Web 任务及时取消。
+func MediaDownloadDelayContext(ctx context.Context) error {
 	baseMs := 5000 + rand.IntN(10001)
 	jitterMs := 500 + rand.IntN(1001)
 	if rand.IntN(2) == 0 {
@@ -40,7 +45,14 @@ func MediaDownloadDelay() {
 	}
 	delay := time.Duration(baseMs+jitterMs) * time.Millisecond
 	slog.Info("Waiting before next download", "delay", delay)
-	time.Sleep(delay)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // ReadCookiesFromFile 从文件中读取 Cookies
@@ -159,11 +171,16 @@ func buildAfdianHeaders(host string, cookieString string, referer string) http.H
 
 // NewRequestGet 发送GET请求，带超时控制与失败退避重试
 func NewRequestGet(host string, Url string, cookieString string, referer string) ([]byte, error) {
+	return NewRequestGetContext(context.Background(), host, Url, cookieString, referer)
+}
+
+// NewRequestGetContext 发送可取消的 GET 请求，带超时控制与失败退避重试。
+func NewRequestGetContext(parent context.Context, host string, Url string, cookieString string, referer string) ([]byte, error) {
 	var body bytes.Buffer
 	err := retry.Do(
 		func() error {
 			body.Reset()
-			ctx, cancel := context.WithTimeout(context.Background(), RequestTimeout)
+			ctx, cancel := context.WithTimeout(parent, RequestTimeout)
 			defer cancel()
 			return requests.
 				URL(Url).
@@ -176,6 +193,9 @@ func NewRequestGet(host string, Url string, cookieString string, referer string)
 		retry.DelayType(retry.BackOffDelay),
 		retry.LastErrorOnly(true),
 		retry.RetryIf(func(err error) bool {
+			if parent.Err() != nil || errors.Is(err, context.Canceled) {
+				return false
+			}
 			// 仅对 5xx 与 429 重试；其余 4xx 客户端错误视为永久失败，立即放弃
 			var re *requests.ResponseError
 			if errors.As(err, &re) {

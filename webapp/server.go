@@ -41,6 +41,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/tasks/{id}", s.updateTask)
 	mux.HandleFunc("DELETE /api/tasks/{id}", s.deleteTask)
 	mux.HandleFunc("POST /api/tasks/{id}/run", s.runTask)
+	mux.HandleFunc("POST /api/tasks/{id}/pause", s.pauseTask)
 	mux.HandleFunc("GET /api/tasks/{id}/runs", s.listRuns)
 	mux.HandleFunc("GET /api/logs", s.listLogs)
 	mux.Handle("/", staticHandler())
@@ -65,12 +66,12 @@ func (s *Server) Serve(ctx context.Context, addr string) error {
 	slog.Info("Afdian Web 服务已启动", "addr", listener.Addr().String())
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			return err
 		}
-		return nil
+		return s.runner.Wait(shutdownCtx)
 	case err := <-serveErr:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
@@ -203,6 +204,23 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"queued": true, "task_id": id})
+}
+
+func (s *Server) pauseTask(w http.ResponseWriter, r *http.Request) {
+	id, err := requestID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.runner.Pause(id); err != nil {
+		if errors.Is(err, ErrTaskNotRunning) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"pausing": true, "task_id": id})
 }
 
 func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
