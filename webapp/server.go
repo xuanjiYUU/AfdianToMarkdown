@@ -1,6 +1,7 @@
 package webapp
 
 import (
+	"AfdianToMarkdown/afdian"
 	"context"
 	"database/sql"
 	"embed"
@@ -37,6 +38,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
+	mux.HandleFunc("GET /api/creator-plans", s.creatorPlans)
 	mux.HandleFunc("POST /api/tasks", s.createTask)
 	mux.HandleFunc("PUT /api/tasks/{id}", s.updateTask)
 	mux.HandleFunc("DELETE /api/tasks/{id}", s.deleteTask)
@@ -114,6 +116,49 @@ func (s *Server) listTasks(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, tasks)
 }
 
+func (s *Server) creatorPlans(w http.ResponseWriter, r *http.Request) {
+	_, slug, err := ParseCreatorURL(r.URL.Query().Get("creator_url"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	plans, err := afdian.GetCreatorPlansContext(r.Context(), s.runner.baseConfig, slug, s.runner.cookieString)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	if plans == nil {
+		plans = []afdian.CreatorPlan{}
+	}
+	writeJSON(w, http.StatusOK, plans)
+}
+
+func (s *Server) resolveCreatorPlan(ctx context.Context, input *TaskInput) error {
+	if input.SourceType != SourceCreatorPlan {
+		return nil
+	}
+	canonical, slug, err := ParseCreatorURL(input.SourceURL)
+	if err != nil {
+		return err
+	}
+	plans, err := afdian.GetCreatorPlansContext(ctx, s.runner.baseConfig, slug, s.runner.cookieString)
+	if err != nil {
+		return err
+	}
+	for _, plan := range plans {
+		if plan.PlanID == strings.ToLower(strings.TrimSpace(input.PlanID)) {
+			input.SourceURL = canonical
+			input.CreatorURL = canonical
+			input.CreatorSlug = slug
+			input.CreatorID = plan.CreatorID
+			input.PlanID = plan.PlanID
+			input.PlanName = plan.Name
+			return nil
+		}
+	}
+	return errors.New("所选档位不存在或已停用，请重新读取档位")
+}
+
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var input TaskInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -122,6 +167,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(input.VideoDir) == "" {
 		input.VideoDir = s.runner.baseConfig.VideoDir
+	}
+	if err := s.resolveCreatorPlan(r.Context(), &input); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
 	}
 	task, err := s.store.CreateTask(input)
 	if err != nil {
@@ -148,6 +197,10 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(input.VideoDir) == "" {
 		input.VideoDir = s.runner.baseConfig.VideoDir
+	}
+	if err := s.resolveCreatorPlan(r.Context(), &input); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
 	}
 	if s.runner.Status().RunningTaskID == id {
 		existing, getErr := s.store.GetTask(id)

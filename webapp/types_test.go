@@ -31,6 +31,27 @@ func TestValidateTaskInputAllowsZeroDownloadDelay(t *testing.T) {
 	}
 }
 
+func TestParseCreatorURLAndValidatePlanTask(t *testing.T) {
+	canonical, slug, err := ParseCreatorURL(" https://ifdian.net/a/520Labula_/?tab=post ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canonical != "https://ifdian.net/a/520Labula_" || slug != "520Labula_" {
+		t.Fatalf("unexpected creator URL: canonical=%q slug=%q", canonical, slug)
+	}
+	input := TaskInput{
+		SourceType: SourceCreatorPlan, SourceURL: canonical,
+		CreatorID: "ff8b0492c95811ecb44252540025c377", PlanID: "7100f8187c7c11f1a2bb52540025c377",
+		PlanName: "辣堡王会员", VideoDir: "/videos/creator", IntervalMinutes: 60,
+	}
+	if err := ValidateTaskInput(&input); err != nil {
+		t.Fatal(err)
+	}
+	if input.CreatorSlug != "520Labula_" || input.AlbumURL != canonical+"?plan_id="+input.PlanID {
+		t.Fatalf("unexpected normalized plan input: %#v", input)
+	}
+}
+
 func TestValidateTaskInputRejectsUnsafeVideoDir(t *testing.T) {
 	for _, videoDir := range []string{"", "relative/videos", "/"} {
 		input := TaskInput{

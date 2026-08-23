@@ -57,7 +57,7 @@ main { max-width: 1440px; margin: 0 auto; padding: 0 36px 64px; }
 .badge.running { color: var(--blue); border-color: #31567a; }
 .badge.failed, .badge.partial { color: var(--danger); border-color: #633943; }
 .badge.paused { color: var(--warning); border-color: #66532c; }
-.task-metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 18px 0; }
+.task-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 18px 0; }
 .metric { padding: 11px; background: #0e141b; border-radius: 9px; }
 .metric span { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; }
 .metric strong { font-size: 14px; }
@@ -76,6 +76,11 @@ main { max-width: 1440px; margin: 0 auto; padding: 0 36px 64px; }
 .progress-track.indeterminate span { width: 35% !important; animation: indeterminate 1.25s infinite ease-in-out; }
 .download-progress > p { color: #bbcad1; font-size: 12px; }
 .field-help { display: block; color: var(--muted); font-weight: 400; line-height: 1.5; margin-top: 7px; }
+.creator-plan-field { margin: 15px 0; }
+.creator-plan-field.hidden { display: none; }
+.creator-plan-field > label { display: block; color: #dce5e9; font-size: 13px; font-weight: 700; }
+.plan-picker { display: grid; grid-template-columns: 1fr auto; gap: 9px; margin-top: 8px; }
+.plan-picker .button { white-space: nowrap; }
 @keyframes pulse { 70% { box-shadow: 0 0 0 7px rgba(111,190,255,0); } 100% { box-shadow: 0 0 0 0 rgba(111,190,255,0); } }
 @keyframes indeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(300%); } }
 .task-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }

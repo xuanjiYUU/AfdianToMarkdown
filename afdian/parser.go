@@ -18,13 +18,101 @@ import (
 // GetAuthorId 获取作者的ID
 // refer: https://afdian.com/a/Alice
 func GetAuthorId(cfg *config.Config, authorUrlSlug string, referer string, cookieString string) (string, error) {
+	return GetAuthorIdContext(context.Background(), cfg, authorUrlSlug, referer, cookieString)
+}
+
+func GetAuthorIdContext(ctx context.Context, cfg *config.Config, authorUrlSlug string, referer string, cookieString string) (string, error) {
 	apiUrl := fmt.Sprintf("%s/api/user/get-profile-by-slug?url_slug=%s", cfg.HostUrl, authorUrlSlug)
-	body, err := NewRequestGet(cfg.Host, apiUrl, cookieString, referer)
+	body, err := NewRequestGetContext(ctx, cfg.Host, apiUrl, cookieString, referer)
 	if err != nil {
 		return "", err
 	}
 	authorId := gjson.GetBytes(body, "data.user.user_id").String()
 	return authorId, nil
+}
+
+type CreatorPlan struct {
+	CreatorID   string `json:"creator_id"`
+	CreatorSlug string `json:"creator_slug"`
+	CreatorName string `json:"creator_name"`
+	PlanID      string `json:"plan_id"`
+	Name        string `json:"name"`
+	Price       string `json:"price"`
+	PostCount   int64  `json:"post_count"`
+}
+
+// GetCreatorPlansContext resolves a creator URL slug and returns the active
+// membership plans together with the post counts calculated by Afdian.
+func GetCreatorPlansContext(ctx context.Context, cfg *config.Config, creatorSlug, cookieString string) ([]CreatorPlan, error) {
+	referer := fmt.Sprintf("%s/a/%s/plan", cfg.HostUrl, creatorSlug)
+	profileURL := fmt.Sprintf("%s/api/user/get-profile-by-slug?url_slug=%s", cfg.HostUrl, url.QueryEscape(creatorSlug))
+	profileBody, err := NewRequestGetContext(ctx, cfg.Host, profileURL, cookieString, referer)
+	if err != nil {
+		return nil, err
+	}
+	creatorID := gjson.GetBytes(profileBody, "data.user.user_id").String()
+	creatorName := gjson.GetBytes(profileBody, "data.user.name").String()
+	if creatorID == "" {
+		return nil, fmt.Errorf("创作者不存在或页面无法访问")
+	}
+
+	plansURL := fmt.Sprintf("%s/api/creator/get-plans?user_id=%s&album_id=&unlock_plan_ids=&diy=&affiliate_code=",
+		cfg.HostUrl, url.QueryEscape(creatorID))
+	plansBody, err := NewRequestGetContext(ctx, cfg.Host, plansURL, cookieString, referer)
+	if err != nil {
+		return nil, err
+	}
+	counts := gjson.GetBytes(plansBody, "data.planIdCountMap")
+	plans := make([]CreatorPlan, 0)
+	gjson.GetBytes(plansBody, "data.list").ForEach(func(_, value gjson.Result) bool {
+		planID := value.Get("plan_id").String()
+		if planID == "" || value.Get("status").Int() == 0 {
+			return true
+		}
+		plans = append(plans, CreatorPlan{
+			CreatorID: creatorID, CreatorSlug: creatorSlug, CreatorName: creatorName,
+			PlanID: planID, Name: value.Get("name").String(), Price: value.Get("price").String(),
+			PostCount: counts.Get(planID).Int(),
+		})
+		return true
+	})
+	return plans, nil
+}
+
+// GetCreatorPlanPostPageContext returns one newest-first page for a membership
+// plan. Afdian currently caps this endpoint at five posts per response.
+func GetCreatorPlanPostPageContext(ctx context.Context, cfg *config.Config, creatorSlug, creatorID, planID, cookieString, publishSN string) (posts []Post, nextPublishSN string, hasMore bool, total int64, err error) {
+	referer := fmt.Sprintf("%s/a/%s", cfg.HostUrl, creatorSlug)
+	apiURL := fmt.Sprintf("%s/api/post/get-list?user_id=%s&type=old&publish_sn=%s&per_page=10&group_id=&all=1&is_public=&plan_id=%s&title=&name=",
+		cfg.HostUrl, url.QueryEscape(creatorID), url.QueryEscape(publishSN), url.QueryEscape(planID))
+	body, err := NewRequestGetContext(ctx, cfg.Host, apiURL, cookieString, referer)
+	if err != nil {
+		return nil, "", false, 0, err
+	}
+	list := gjson.GetBytes(body, "data.list").Array()
+	posts = make([]Post, 0, len(list))
+	for _, value := range list {
+		postID := value.Get("post_id").String()
+		postURL, _ := url.JoinPath(cfg.HostUrl, "post", postID)
+		title := strings.TrimSpace(value.Get("title").String())
+		if title == "" {
+			title = "post-" + postID
+		}
+		var pictures []string
+		for _, picture := range value.Get("pics").Array() {
+			pictures = append(pictures, picture.String())
+		}
+		posts = append(posts, Post{
+			Name: utils.ToSafeFilename(title), Url: postURL, Pictures: pictures,
+			PublishTime: time.Unix(value.Get("publish_time").Int(), 0),
+		})
+	}
+	if len(list) > 0 {
+		nextPublishSN = list[len(list)-1].Get("publish_sn").String()
+	}
+	hasMore = gjson.GetBytes(body, "data.has_more").Int() != 0
+	total = int64(len(gjson.GetBytes(body, `data.$in_post_ids`).Array()))
+	return posts, nextPublishSN, hasMore, total, nil
 }
 
 // GetMotionUrlList 获取作者的文章列表

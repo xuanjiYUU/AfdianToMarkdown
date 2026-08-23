@@ -253,10 +253,10 @@ func (r *Runner) runTask(ctx context.Context, taskID int64) {
 		return
 	}
 	stats := RunStats{}
-	r.setActivity("starting", "正在准备相册检查", "")
+	r.setActivity("starting", "正在准备来源检查", "")
 	r.setStats(stats)
 	fullScanDone := task.FullScanDone
-	r.log(task, runID, "info", "run_start", fmt.Sprintf("开始检查相册，模式：%s", scanMode(task.FullScanDone)), "")
+	r.log(task, runID, "info", "run_start", fmt.Sprintf("开始检查来源，模式：%s", scanMode(task.FullScanDone)), "")
 
 	status, message := "success", "检查完成"
 	if err := r.executeTask(ctx, task, runID, &stats, &fullScanDone); errors.Is(err, context.Canceled) {
@@ -310,6 +310,8 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 			return err
 		}
 		post := afdian.Post{Name: cached.Title, Url: cached.PostURL}
+		stats.CheckedPosts++
+		r.setStats(*stats)
 		r.setActivity("checking_post", "正在重试上次失败的帖子", cached.Title)
 		if published, err := time.Parse(time.RFC3339Nano, cached.PublishTime); err == nil {
 			post.PublishTime = published
@@ -317,6 +319,9 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 		if err := r.processPost(ctx, task, runID, &cfg, converter, post, cached.PostID, stats); err != nil {
 			return err
 		}
+	}
+	if task.SourceType == SourceCreatorPlan {
+		return r.executeCreatorPlan(ctx, task, runID, &cfg, converter, stats, fullScanDone)
 	}
 
 	r.setActivity("fetching_album", "正在读取相册信息", "")
@@ -380,6 +385,79 @@ func (r *Runner) executeTask(ctx context.Context, task Task, runID int64, stats 
 			r.log(task, runID, "info", "cache_boundary", fmt.Sprintf("第 %d 页全部已缓存，停止继续翻页", offset/10+1), "")
 			break
 		}
+		if err := waitContext(ctx, time.Duration(afdian.DelayMs)*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	if initialScan {
+		*fullScanDone = true
+	}
+	return nil
+}
+
+func (r *Runner) executeCreatorPlan(ctx context.Context, task Task, runID int64, cfg *config.Config, converter *md.Converter, stats *RunStats, fullScanDone *bool) error {
+	r.setActivity("fetching_creator", "正在读取创作者档位动态", "")
+	seenThisRun := make(map[string]struct{})
+	initialScan := !task.FullScanDone
+	publishSN := ""
+	page := 1
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r.setActivity("fetching_posts", fmt.Sprintf("正在读取“%s”第 %d 页", task.PlanName, page), "")
+		posts, nextPublishSN, hasMore, total, err := afdian.GetCreatorPlanPostPageContext(ctx, cfg,
+			task.CreatorSlug, task.CreatorID, task.PlanID, r.cookieString, publishSN)
+		if err != nil {
+			return fmt.Errorf("读取创作者档位第 %d 页失败: %w", page, err)
+		}
+		if page == 1 {
+			r.log(task, runID, "info", "creator_plan_info",
+				fmt.Sprintf("创作者 %s，档位 %s，共 %d 篇动态", task.CreatorSlug, task.PlanName, total), "")
+		}
+		if len(posts) == 0 {
+			break
+		}
+		unseenOnPage := 0
+		for _, post := range posts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			postID := postIDFromURL(post.Url)
+			if postID == "" {
+				continue
+			}
+			if _, duplicate := seenThisRun[postID]; duplicate {
+				continue
+			}
+			seenThisRun[postID] = struct{}{}
+			stats.CheckedPosts++
+			r.setStats(*stats)
+			cached, exists, err := r.store.GetSeenPost(task.ID, postID)
+			if err != nil {
+				return fmt.Errorf("读取帖子缓存失败: %w", err)
+			}
+			if exists && cached.Status != "failed" {
+				stats.Skipped++
+				r.setStats(*stats)
+				continue
+			}
+			unseenOnPage++
+			stats.NewPosts++
+			r.setStats(*stats)
+			if err := r.processPost(ctx, task, runID, cfg, converter, post, postID, stats); err != nil {
+				return err
+			}
+		}
+		if !initialScan && unseenOnPage == 0 {
+			r.log(task, runID, "info", "cache_boundary", fmt.Sprintf("第 %d 页全部已缓存，停止继续翻页", page), "")
+			break
+		}
+		if !hasMore || nextPublishSN == "" || nextPublishSN == publishSN {
+			break
+		}
+		publishSN = nextPublishSN
+		page++
 		if err := waitContext(ctx, time.Duration(afdian.DelayMs)*time.Millisecond); err != nil {
 			return err
 		}

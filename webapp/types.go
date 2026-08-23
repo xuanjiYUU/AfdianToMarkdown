@@ -11,11 +11,23 @@ import (
 
 var albumIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 
+const (
+	SourceAlbum       = "album"
+	SourceCreatorPlan = "creator_plan"
+)
+
 type Task struct {
 	ID                   int64  `json:"id"`
 	Name                 string `json:"name"`
 	AlbumURL             string `json:"album_url"`
 	AlbumID              string `json:"album_id"`
+	SourceType           string `json:"source_type"`
+	SourceURL            string `json:"source_url"`
+	CreatorURL           string `json:"creator_url,omitempty"`
+	CreatorSlug          string `json:"creator_slug,omitempty"`
+	CreatorID            string `json:"creator_id,omitempty"`
+	PlanID               string `json:"plan_id,omitempty"`
+	PlanName             string `json:"plan_name,omitempty"`
 	VideoDir             string `json:"video_dir"`
 	IntervalMinutes      int    `json:"interval_minutes"`
 	DownloadDelaySeconds int    `json:"download_delay_seconds"`
@@ -34,6 +46,13 @@ type Task struct {
 type TaskInput struct {
 	Name                 string `json:"name"`
 	AlbumURL             string `json:"album_url"`
+	SourceType           string `json:"source_type"`
+	SourceURL            string `json:"source_url"`
+	CreatorURL           string `json:"creator_url"`
+	CreatorSlug          string `json:"creator_slug"`
+	CreatorID            string `json:"creator_id"`
+	PlanID               string `json:"plan_id"`
+	PlanName             string `json:"plan_name"`
 	VideoDir             string `json:"video_dir"`
 	IntervalMinutes      int    `json:"interval_minutes"`
 	DownloadDelaySeconds *int   `json:"download_delay_seconds"`
@@ -114,6 +133,24 @@ func ParseAlbumURL(raw string) (canonicalURL string, albumID string, err error) 
 	return fmt.Sprintf("https://%s/album/%s", host, albumID), albumID, nil
 }
 
+func ParseCreatorURL(raw string) (canonicalURL string, creatorSlug string, err error) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" {
+		return "", "", fmt.Errorf("创作者地址必须是有效的 HTTPS URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "ifdian.net" && host != "afdian.com" {
+		return "", "", fmt.Errorf("仅支持 ifdian.net 或 afdian.com")
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) != 2 || parts[0] != "a" || strings.TrimSpace(parts[1]) == "" {
+		return "", "", fmt.Errorf("创作者地址格式应为 https://ifdian.net/a/创作者标识")
+	}
+	creatorSlug = parts[1]
+	return fmt.Sprintf("https://%s/a/%s", host, creatorSlug), creatorSlug, nil
+}
+
 func ValidateTaskInput(input *TaskInput) error {
 	input.Name = strings.TrimSpace(input.Name)
 	if len([]rune(input.Name)) > 120 {
@@ -132,11 +169,51 @@ func ValidateTaskInput(input *TaskInput) error {
 	if *input.DownloadDelaySeconds < 0 || *input.DownloadDelaySeconds > 60 {
 		return fmt.Errorf("视频下载间隔必须在 0 到 60 秒之间")
 	}
-	canonical, _, err := ParseAlbumURL(input.AlbumURL)
-	if err != nil {
-		return err
+	if input.SourceType == "" {
+		input.SourceType = SourceAlbum
 	}
-	input.AlbumURL = canonical
+	switch input.SourceType {
+	case SourceAlbum:
+		rawURL := input.SourceURL
+		if strings.TrimSpace(rawURL) == "" {
+			rawURL = input.AlbumURL
+		}
+		canonical, _, err := ParseAlbumURL(rawURL)
+		if err != nil {
+			return err
+		}
+		input.SourceURL = canonical
+		input.AlbumURL = canonical
+		input.CreatorURL = ""
+		input.CreatorSlug = ""
+		input.CreatorID = ""
+		input.PlanID = ""
+		input.PlanName = ""
+	case SourceCreatorPlan:
+		rawURL := input.SourceURL
+		if strings.TrimSpace(rawURL) == "" {
+			rawURL = input.CreatorURL
+		}
+		canonical, slug, err := ParseCreatorURL(rawURL)
+		if err != nil {
+			return err
+		}
+		input.SourceURL = canonical
+		input.CreatorURL = canonical
+		input.CreatorSlug = slug
+		input.CreatorID = strings.ToLower(strings.TrimSpace(input.CreatorID))
+		input.PlanID = strings.ToLower(strings.TrimSpace(input.PlanID))
+		input.PlanName = strings.TrimSpace(input.PlanName)
+		if !albumIDPattern.MatchString(input.CreatorID) || !albumIDPattern.MatchString(input.PlanID) {
+			return fmt.Errorf("请先读取并选择有效的创作者档位")
+		}
+		if input.PlanName == "" {
+			return fmt.Errorf("档位名称不能为空")
+		}
+		input.AlbumURL = canonical + "?plan_id=" + input.PlanID
+	default:
+		return fmt.Errorf("不支持的任务来源类型")
+	}
 	input.VideoDir = filepath.Clean(strings.TrimSpace(input.VideoDir))
 	if input.VideoDir == "." || !filepath.IsAbs(input.VideoDir) {
 		return fmt.Errorf("下载目录必须是绝对路径")

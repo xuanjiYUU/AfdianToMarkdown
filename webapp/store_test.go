@@ -40,8 +40,8 @@ func TestStoreMigratesDownloadDelayForExistingDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task.DownloadDelaySeconds != 5 {
-		t.Fatalf("expected migrated default delay 5, got %d", task.DownloadDelaySeconds)
+	if task.DownloadDelaySeconds != 5 || task.SourceType != SourceAlbum || task.SourceURL != task.AlbumURL {
+		t.Fatalf("unexpected migrated task: %#v", task)
 	}
 }
 
@@ -94,6 +94,22 @@ func TestStoreSupportsPerAlbumDirectoriesInOneDatabase(t *testing.T) {
 	}
 	if updated.FullScanDone || updated.SeenPosts != 0 || updated.VideoDir != "/videos/moved" {
 		t.Fatalf("directory change did not reset cache: %#v", updated)
+	}
+}
+
+func TestStoreSupportsCreatorPlanTask(t *testing.T) {
+	store := testStore(t)
+	task, err := store.CreateTask(TaskInput{
+		Name: "creator plan", SourceType: SourceCreatorPlan, SourceURL: "https://ifdian.net/a/520Labula_",
+		CreatorID: "ff8b0492c95811ecb44252540025c377", PlanID: "7100f8187c7c11f1a2bb52540025c377",
+		PlanName: "辣堡王会员", VideoDir: "/videos/labula", IntervalMinutes: 60, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.SourceType != SourceCreatorPlan || task.SourceURL != "https://ifdian.net/a/520Labula_" ||
+		task.PlanName != "辣堡王会员" || task.AlbumID != task.PlanID {
+		t.Fatalf("unexpected creator plan task: %#v", task)
 	}
 }
 

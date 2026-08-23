@@ -33,6 +33,10 @@ function statusLabel(status) {
   return ({ never: '未运行', running: '运行中', paused: '已暂停', success: '正常', partial: '部分失败', failed: '失败' })[status] || status || '未知';
 }
 
+function sourceLabel(task) {
+  return task.source_type === 'creator_plan' ? `档位：${task.plan_name || '未知档位'}` : '作品集';
+}
+
 function formatBytes(value) {
   const bytes = Number(value) || 0;
   if (bytes < 1024) return `${bytes} B`;
@@ -121,14 +125,16 @@ function renderTasks() {
   const runningID = state.status?.runner?.running_task_id || 0;
   list.innerHTML = state.tasks.map(task => {
     const running = runningID === task.id;
-    const displayName = task.name || `相册 ${task.album_id.slice(0, 8)}`;
+    const displayName = task.name || (task.source_type === 'creator_plan' ? task.plan_name : `相册 ${task.album_id.slice(0, 8)}`);
+    const sourceURL = task.source_url || task.album_url;
     return `<article class="task-card ${running ? 'running' : ''}">
       <div class="task-top">
         <div class="task-title"><h3 title="${escapeHTML(displayName)}">${escapeHTML(displayName)}</h3>
-          <a href="${escapeHTML(task.album_url)}" target="_blank" rel="noreferrer">${escapeHTML(task.album_url)}</a></div>
+          <a href="${escapeHTML(sourceURL)}" target="_blank" rel="noreferrer">${escapeHTML(sourceURL)}</a></div>
         <span class="badge ${running ? 'running' : task.last_status}">${running ? '运行中' : statusLabel(task.last_status)}</span>
       </div>
       <div class="task-metrics">
+        <div class="metric"><span>来源</span><strong>${escapeHTML(sourceLabel(task))}</strong></div>
         <div class="metric"><span>周期</span><strong>${task.interval_minutes} 分钟</strong></div>
         <div class="metric"><span>下载间隔</span><strong>${task.download_delay_seconds} 秒</strong></div>
         <div class="metric"><span>已缓存</span><strong>${task.seen_posts}</strong></div>
@@ -182,21 +188,53 @@ function openTaskDialog(task = null) {
   $('#dialog-title').textContent = task ? '编辑相册任务' : '添加相册任务';
   $('#task-id').value = task?.id || '';
   $('#task-name').value = task?.name || '';
-  $('#album-url').value = task?.album_url || '';
+  $('#source-type').value = task?.source_type || 'album';
+  $('#source-url').value = task?.source_url || task?.album_url || '';
+  if (task?.source_type === 'creator_plan') {
+    $('#creator-plan').innerHTML = `<option value="${escapeHTML(task.plan_id)}">${escapeHTML(task.plan_name)}</option>`;
+    $('#creator-plan').value = task.plan_id;
+  } else {
+    $('#creator-plan').innerHTML = '<option value="">请先读取档位</option>';
+  }
   $('#video-dir').value = task?.video_dir || state.status?.default_video_dir || '';
   $('#interval-minutes').value = task?.interval_minutes || 60;
   $('#download-delay-seconds').value = task?.download_delay_seconds ?? 5;
   $('#task-enabled').checked = task ? task.enabled : true;
   $('#run-now').checked = !task;
   $('#form-error').textContent = '';
+  syncSourceFields();
   $('#task-dialog').showModal();
+}
+
+function syncSourceFields() {
+  const creatorPlan = $('#source-type').value === 'creator_plan';
+  $('#creator-plan-field').classList.toggle('hidden', !creatorPlan);
+  $('#source-url-label').textContent = creatorPlan ? '创作者主页地址' : '相册地址';
+  $('#source-url').placeholder = creatorPlan ? 'https://ifdian.net/a/创作者标识' : 'https://ifdian.net/album/...';
+  $('#creator-plan').required = creatorPlan;
+}
+
+async function loadCreatorPlans() {
+  const creatorURL = $('#source-url').value.trim();
+  if (!creatorURL) { $('#form-error').textContent = '请先输入创作者主页地址'; return; }
+  const button = $('#load-plans-button');
+  button.disabled = true; button.textContent = '读取中…'; $('#form-error').textContent = '';
+  try {
+    const plans = await api(`/api/creator-plans?creator_url=${encodeURIComponent(creatorURL)}`);
+    $('#creator-plan').innerHTML = plans.length ? plans.map(plan =>
+      `<option value="${escapeHTML(plan.plan_id)}">${escapeHTML(plan.name)} · ￥${escapeHTML(plan.price)} · ${plan.post_count} 条动态</option>`).join('')
+      : '<option value="">没有可用档位</option>';
+    $('#plan-help').textContent = plans.length ? `已读取 ${plans.length} 个可用档位；数量由爱发电分类接口返回。` : '该创作者没有可用档位。';
+  } catch (error) { $('#form-error').textContent = error.message; }
+  finally { button.disabled = false; button.textContent = '读取档位'; }
 }
 
 async function saveTask(event) {
   event.preventDefault();
   const id = $('#task-id').value;
   const payload = {
-    name: $('#task-name').value.trim(), album_url: $('#album-url').value.trim(),
+    name: $('#task-name').value.trim(), source_type: $('#source-type').value,
+    source_url: $('#source-url').value.trim(), plan_id: $('#creator-plan').value,
     video_dir: $('#video-dir').value.trim(),
     interval_minutes: Number($('#interval-minutes').value), enabled: $('#task-enabled').checked,
     download_delay_seconds: Number($('#download-delay-seconds').value),
@@ -218,7 +256,7 @@ async function taskAction(event) {
     if (button.dataset.action === 'run') { await api(`/api/tasks/${task.id}/run`, { method: 'POST', body: '{}' }); toast('任务已加入队列'); }
     if (button.dataset.action === 'pause-current') { await api(`/api/tasks/${task.id}/pause`, { method: 'POST', body: '{}' }); toast('正在暂停当前工作'); }
     if (button.dataset.action === 'toggle') {
-      await api(`/api/tasks/${task.id}`, { method: 'PUT', body: JSON.stringify({ name: task.name, album_url: task.album_url, video_dir: task.video_dir, interval_minutes: task.interval_minutes, download_delay_seconds: task.download_delay_seconds, enabled: !task.enabled, run_now: false }) });
+      await api(`/api/tasks/${task.id}`, { method: 'PUT', body: JSON.stringify({ name: task.name, source_type: task.source_type, source_url: task.source_url || task.album_url, plan_id: task.plan_id || '', video_dir: task.video_dir, interval_minutes: task.interval_minutes, download_delay_seconds: task.download_delay_seconds, enabled: !task.enabled, run_now: false }) });
       toast(task.enabled ? '任务已暂停' : '任务已启用');
     }
     if (button.dataset.action === 'delete') {
@@ -257,6 +295,8 @@ $('#new-task-button').addEventListener('click', () => openTaskDialog());
 $('#refresh-button').addEventListener('click', () => loadAll(true));
 $('#task-list').addEventListener('click', taskAction);
 $('#task-form').addEventListener('submit', saveTask);
+$('#source-type').addEventListener('change', syncSourceFields);
+$('#load-plans-button').addEventListener('click', loadCreatorPlans);
 $('#close-dialog').addEventListener('click', () => $('#task-dialog').close());
 $('#cancel-dialog').addEventListener('click', () => $('#task-dialog').close());
 $('#log-task-filter').addEventListener('change', () => { state.logPage.page = 1; loadAll(true); });

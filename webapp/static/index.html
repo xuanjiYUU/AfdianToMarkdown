@@ -89,7 +89,22 @@
       </div>
       <input type="hidden" id="task-id">
       <label>任务名称 <span>可选</span><input id="task-name" maxlength="120" placeholder="例如：椰子 40档视频"></label>
-      <label>相册地址 <input id="album-url" type="url" required placeholder="https://ifdian.net/album/..." autocomplete="off"></label>
+      <label>任务来源
+        <select id="source-type">
+          <option value="album">作品集（相册）</option>
+          <option value="creator_plan">创作者发电档位</option>
+        </select>
+      </label>
+      <label><span id="source-url-label">相册地址</span>
+        <input id="source-url" type="url" required placeholder="https://ifdian.net/album/..." autocomplete="off">
+      </label>
+      <div id="creator-plan-field" class="creator-plan-field hidden">
+        <label>发电档位
+          <div class="plan-picker"><select id="creator-plan"><option value="">请先读取档位</option></select>
+            <button type="button" id="load-plans-button" class="button secondary">读取档位</button></div>
+        </label>
+        <small id="plan-help" class="field-help">输入创作者主页后读取可用档位和动态数量。</small>
+      </div>
       <label>视频下载目录 <input id="video-dir" required placeholder="/绝对路径/到/视频目录" autocomplete="off"></label>
       <label>检查周期
         <div class="interval-field"><input id="interval-minutes" type="number" required min="5" max="43200" value="60"><span>分钟</span></div>

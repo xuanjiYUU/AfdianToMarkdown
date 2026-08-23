@@ -38,6 +38,52 @@ func TestTaskAPIUsesDefaultAndExplicitVideoDirectories(t *testing.T) {
 	}
 }
 
+func TestCreatorPlanDiscoveryAndTaskCreationAPI(t *testing.T) {
+	creatorID := "ff8b0492c95811ecb44252540025c377"
+	planID := "7100f8187c7c11f1a2bb52540025c377"
+	afdianServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/user/get-profile-by-slug":
+			_, _ = w.Write([]byte(`{"ec":200,"data":{"user":{"user_id":"` + creatorID + `","name":"辣不辣Hyo"}}}`))
+		case "/api/creator/get-plans":
+			_, _ = w.Write([]byte(`{"ec":200,"data":{"list":[{"plan_id":"` + planID + `","name":"辣堡王会员","price":"40.00","status":1}],"planIdCountMap":{"` + planID + `":"602"}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer afdianServer.Close()
+
+	store := testStore(t)
+	cfg := config.NewConfig("ifdian.net", "/data", "/cookies.txt")
+	cfg.Host = strings.TrimPrefix(afdianServer.URL, "http://")
+	cfg.HostUrl = afdianServer.URL
+	runner := NewRunner(store, cfg, "cookie=value", "auth_token=value")
+	handler := NewServer(store, runner, "test").Handler()
+
+	discover := httptest.NewRequest(http.MethodGet, "/api/creator-plans?creator_url=https%3A%2F%2Fifdian.net%2Fa%2F520Labula_", nil)
+	discoverResponse := httptest.NewRecorder()
+	handler.ServeHTTP(discoverResponse, discover)
+	if discoverResponse.Code != http.StatusOK || !strings.Contains(discoverResponse.Body.String(), `"post_count":602`) {
+		t.Fatalf("discover failed: status=%d body=%s", discoverResponse.Code, discoverResponse.Body.String())
+	}
+
+	body := `{"name":"creator plan","source_type":"creator_plan","source_url":"https://ifdian.net/a/520Labula_","plan_id":"` + planID + `","video_dir":"/videos/labula","interval_minutes":60,"enabled":false}`
+	create := httptest.NewRequest(http.MethodPost, "/api/tasks", strings.NewReader(body))
+	createResponse := httptest.NewRecorder()
+	handler.ServeHTTP(createResponse, create)
+	if createResponse.Code != http.StatusCreated {
+		t.Fatalf("create failed: status=%d body=%s", createResponse.Code, createResponse.Body.String())
+	}
+	var task Task
+	if err := json.NewDecoder(createResponse.Body).Decode(&task); err != nil {
+		t.Fatal(err)
+	}
+	if task.SourceType != SourceCreatorPlan || task.CreatorID != creatorID || task.PlanID != planID || task.PlanName != "辣堡王会员" {
+		t.Fatalf("unexpected creator plan task: %#v", task)
+	}
+}
+
 func TestPostIDFromURL(t *testing.T) {
 	if got := postIDFromURL("https://ifdian.net/album/abc/post-123"); got != "post-123" {
 		t.Fatalf("unexpected post id: %q", got)

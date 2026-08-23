@@ -48,6 +48,12 @@ func (s *Store) init() error {
 			name TEXT NOT NULL DEFAULT '',
 			album_url TEXT NOT NULL UNIQUE,
 			album_id TEXT NOT NULL UNIQUE,
+			source_type TEXT NOT NULL DEFAULT 'album',
+			creator_url TEXT NOT NULL DEFAULT '',
+			creator_slug TEXT NOT NULL DEFAULT '',
+			creator_id TEXT NOT NULL DEFAULT '',
+			plan_id TEXT NOT NULL DEFAULT '',
+			plan_name TEXT NOT NULL DEFAULT '',
 			video_dir TEXT NOT NULL,
 			interval_minutes INTEGER NOT NULL,
 			download_delay_seconds INTEGER NOT NULL DEFAULT 5,
@@ -114,6 +120,18 @@ func (s *Store) init() error {
 	if err := s.ensureColumn("tasks", "download_delay_seconds", "INTEGER NOT NULL DEFAULT 5"); err != nil {
 		return err
 	}
+	for _, migration := range []struct{ name, definition string }{
+		{"source_type", "TEXT NOT NULL DEFAULT 'album'"},
+		{"creator_url", "TEXT NOT NULL DEFAULT ''"},
+		{"creator_slug", "TEXT NOT NULL DEFAULT ''"},
+		{"creator_id", "TEXT NOT NULL DEFAULT ''"},
+		{"plan_id", "TEXT NOT NULL DEFAULT ''"},
+		{"plan_name", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.ensureColumn("tasks", migration.name, migration.definition); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -147,7 +165,8 @@ func (s *Store) ensureColumn(table, column, definition string) error {
 	return nil
 }
 
-const taskSelect = `SELECT t.id, t.name, t.album_url, t.album_id, t.video_dir, t.interval_minutes, t.download_delay_seconds,
+const taskSelect = `SELECT t.id, t.name, t.album_url, t.album_id, t.source_type, t.creator_url, t.creator_slug,
+	t.creator_id, t.plan_id, t.plan_name, t.video_dir, t.interval_minutes, t.download_delay_seconds,
 	t.enabled, t.full_scan_done, t.created_at, t.updated_at, t.last_run_at,
 	t.next_run_at, t.last_status, t.last_message,
 	(SELECT COUNT(*) FROM seen_posts p WHERE p.task_id=t.id),
@@ -157,11 +176,18 @@ const taskSelect = `SELECT t.id, t.name, t.album_url, t.album_id, t.video_dir, t
 func scanTask(scanner interface{ Scan(...any) error }) (Task, error) {
 	var task Task
 	var enabled, fullScan int
-	err := scanner.Scan(&task.ID, &task.Name, &task.AlbumURL, &task.AlbumID, &task.VideoDir, &task.IntervalMinutes,
+	err := scanner.Scan(&task.ID, &task.Name, &task.AlbumURL, &task.AlbumID, &task.SourceType, &task.CreatorURL,
+		&task.CreatorSlug, &task.CreatorID, &task.PlanID, &task.PlanName, &task.VideoDir, &task.IntervalMinutes,
 		&task.DownloadDelaySeconds, &enabled, &fullScan, &task.CreatedAt, &task.UpdatedAt, &task.LastRunAt,
 		&task.NextRunAt, &task.LastStatus, &task.LastMessage, &task.SeenPosts, &task.Downloaded)
 	task.Enabled = enabled != 0
 	task.FullScanDone = fullScan != 0
+	if task.SourceType == SourceCreatorPlan {
+		task.SourceURL = task.CreatorURL
+	} else {
+		task.SourceType = SourceAlbum
+		task.SourceURL = task.AlbumURL
+	}
 	return task, err
 }
 
@@ -169,7 +195,10 @@ func (s *Store) CreateTask(input TaskInput) (Task, error) {
 	if err := ValidateTaskInput(&input); err != nil {
 		return Task{}, err
 	}
-	_, albumID, _ := ParseAlbumURL(input.AlbumURL)
+	albumID := input.PlanID
+	if input.SourceType == SourceAlbum {
+		_, albumID, _ = ParseAlbumURL(input.AlbumURL)
+	}
 	now := time.Now().UTC()
 	next := ""
 	if input.Enabled {
@@ -180,8 +209,10 @@ func (s *Store) CreateTask(input TaskInput) (Task, error) {
 		}
 	}
 	result, err := s.db.Exec(`INSERT INTO tasks
-		(name, album_url, album_id, video_dir, interval_minutes, download_delay_seconds, enabled, created_at, updated_at, next_run_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, input.Name, input.AlbumURL, albumID, input.VideoDir,
+		(name, album_url, album_id, source_type, creator_url, creator_slug, creator_id, plan_id, plan_name,
+		video_dir, interval_minutes, download_delay_seconds, enabled, created_at, updated_at, next_run_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, input.Name, input.AlbumURL, albumID,
+		input.SourceType, input.CreatorURL, input.CreatorSlug, input.CreatorID, input.PlanID, input.PlanName, input.VideoDir,
 		input.IntervalMinutes, *input.DownloadDelaySeconds, boolInt(input.Enabled), now.Format(time.RFC3339Nano),
 		now.Format(time.RFC3339Nano), next)
 	if err != nil {
@@ -198,7 +229,10 @@ func (s *Store) UpdateTask(id int64, input TaskInput) (Task, error) {
 	if err := ValidateTaskInput(&input); err != nil {
 		return Task{}, err
 	}
-	_, albumID, _ := ParseAlbumURL(input.AlbumURL)
+	albumID := input.PlanID
+	if input.SourceType == SourceAlbum {
+		_, albumID, _ = ParseAlbumURL(input.AlbumURL)
+	}
 	existing, err := s.GetTask(id)
 	if err != nil {
 		return Task{}, err
@@ -211,17 +245,19 @@ func (s *Store) UpdateTask(id int64, input TaskInput) (Task, error) {
 	} else if input.IntervalMinutes != existing.IntervalMinutes {
 		next = time.Now().UTC().Add(time.Duration(input.IntervalMinutes) * time.Minute).Format(time.RFC3339Nano)
 	}
-	resetCache := existing.AlbumID != albumID || existing.VideoDir != input.VideoDir
+	resetCache := existing.SourceType != input.SourceType || existing.AlbumID != albumID || existing.VideoDir != input.VideoDir
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Task{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	result, err := tx.Exec(`UPDATE tasks SET name=?, album_url=?, album_id=?, video_dir=?, interval_minutes=?, download_delay_seconds=?,
+	result, err := tx.Exec(`UPDATE tasks SET name=?, album_url=?, album_id=?, source_type=?, creator_url=?, creator_slug=?, creator_id=?, plan_id=?, plan_name=?,
+		video_dir=?, interval_minutes=?, download_delay_seconds=?,
 		enabled=?, updated_at=?, next_run_at=?, full_scan_done=CASE WHEN ? THEN 0 ELSE full_scan_done END,
 		last_status=CASE WHEN ? THEN 'never' ELSE last_status END,
-		last_message=CASE WHEN ? THEN '相册或下载目录已更换，等待首次扫描' ELSE last_message END WHERE id=?`,
-		input.Name, input.AlbumURL, albumID, input.VideoDir, input.IntervalMinutes, *input.DownloadDelaySeconds, boolInt(input.Enabled),
+		last_message=CASE WHEN ? THEN '任务来源或下载目录已更换，等待首次扫描' ELSE last_message END WHERE id=?`,
+		input.Name, input.AlbumURL, albumID, input.SourceType, input.CreatorURL, input.CreatorSlug, input.CreatorID, input.PlanID,
+		input.PlanName, input.VideoDir, input.IntervalMinutes, *input.DownloadDelaySeconds, boolInt(input.Enabled),
 		nowText(), next, boolInt(resetCache), boolInt(resetCache), boolInt(resetCache), id)
 	if err != nil {
 		return Task{}, friendlyDBError(err)
