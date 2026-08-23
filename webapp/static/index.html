@@ -58,6 +58,7 @@
             <option value="">全部级别</option><option value="info">信息</option>
             <option value="error">错误</option><option value="debug">调试</option>
           </select>
+          <button id="delete-logs-button" class="button small danger">删除筛选日志</button>
         </div>
       </div>
       <div class="table-wrap">
@@ -67,6 +68,16 @@
         </table>
       </div>
       <div id="log-empty" class="empty-row">暂无日志</div>
+      <div class="log-pagination" aria-label="日志分页">
+        <div class="page-summary"><span id="log-total">共 0 条</span>
+          <label>每页 <select id="log-page-size"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select> 条</label>
+        </div>
+        <div class="page-actions">
+          <button id="log-prev-page" class="button small secondary">上一页</button>
+          <span id="log-page-label">第 1 / 1 页</span>
+          <button id="log-next-page" class="button small secondary">下一页</button>
+        </div>
+      </div>
     </section>
   </main>
 

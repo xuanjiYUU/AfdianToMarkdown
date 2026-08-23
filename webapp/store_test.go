@@ -119,3 +119,35 @@ func TestRecoverInterruptedRuns(t *testing.T) {
 		t.Fatalf("unexpected recovered run: %#v err=%v", runs, err)
 	}
 }
+
+func TestLogPaginationFilteringAndDelete(t *testing.T) {
+	store := testStore(t)
+	task, err := store.CreateTask(TaskInput{
+		AlbumURL: "https://ifdian.net/album/dddddddddddddddddddddddddddddddd",
+		VideoDir: "/videos/logs", IntervalMinutes: 60, Enabled: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	levels := []string{"info", "error", "info", "debug", "info"}
+	for index, level := range levels {
+		if err := store.AddLog(LogEntry{TaskID: task.ID, Level: level, Event: "test", Message: "message", PostTitle: string(rune('a' + index))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := store.ListLogs(task.ID, "info", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 3 || page.TotalPages != 2 || page.Page != 2 || len(page.Items) != 1 || page.Items[0].Level != "info" {
+		t.Fatalf("unexpected log page: %#v", page)
+	}
+	deleted, err := store.DeleteLogs(task.ID, "error")
+	if err != nil || deleted != 1 {
+		t.Fatalf("unexpected delete result: deleted=%d err=%v", deleted, err)
+	}
+	remaining, err := store.ListLogs(task.ID, "", 1, 50)
+	if err != nil || remaining.Total != 4 {
+		t.Fatalf("unexpected remaining logs: %#v err=%v", remaining, err)
+	}
+}

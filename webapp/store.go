@@ -412,23 +412,51 @@ func (s *Store) AddLog(entry LogEntry) error {
 	return err
 }
 
-func (s *Store) ListLogs(taskID int64, limit int) ([]LogEntry, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 200
+func logFilter(taskID int64, level string) (string, []any) {
+	where := ""
+	args := []any{}
+	if taskID > 0 {
+		where = ` WHERE task_id=?`
+		args = append(args, taskID)
+	}
+	if level != "" {
+		if where == "" {
+			where = ` WHERE level=?`
+		} else {
+			where += ` AND level=?`
+		}
+		args = append(args, level)
+	}
+	return where, args
+}
+
+func (s *Store) ListLogs(taskID int64, level string, page, pageSize int) (LogPage, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > 200 {
+		pageSize = 50
+	}
+	where, args := logFilter(taskID, level)
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM logs l`+where, args...).Scan(&total); err != nil {
+		return LogPage{}, err
+	}
+	totalPages := 0
+	if total > 0 {
+		totalPages = (total + pageSize - 1) / pageSize
+		if page > totalPages {
+			page = totalPages
+		}
 	}
 	query := `SELECT l.id, COALESCE(l.task_id,0), COALESCE(t.name,''), COALESCE(l.run_id,0),
 		l.timestamp, l.level, l.event, l.message, l.post_title
 		FROM logs l LEFT JOIN tasks t ON t.id=l.task_id`
-	args := []any{}
-	if taskID > 0 {
-		query += ` WHERE l.task_id=?`
-		args = append(args, taskID)
-	}
-	query += ` ORDER BY l.id DESC LIMIT ?`
-	args = append(args, limit)
+	query += where + ` ORDER BY l.id DESC LIMIT ? OFFSET ?`
+	args = append(args, pageSize, (page-1)*pageSize)
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, err
+		return LogPage{}, err
 	}
 	defer func() { _ = rows.Close() }()
 	logs := make([]LogEntry, 0)
@@ -436,11 +464,23 @@ func (s *Store) ListLogs(taskID int64, limit int) ([]LogEntry, error) {
 		var entry LogEntry
 		if err := rows.Scan(&entry.ID, &entry.TaskID, &entry.TaskName, &entry.RunID, &entry.Timestamp,
 			&entry.Level, &entry.Event, &entry.Message, &entry.PostTitle); err != nil {
-			return nil, err
+			return LogPage{}, err
 		}
 		logs = append(logs, entry)
 	}
-	return logs, rows.Err()
+	if err := rows.Err(); err != nil {
+		return LogPage{}, err
+	}
+	return LogPage{Items: logs, Page: page, PageSize: pageSize, Total: total, TotalPages: totalPages}, nil
+}
+
+func (s *Store) DeleteLogs(taskID int64, level string) (int64, error) {
+	where, args := logFilter(taskID, level)
+	result, err := s.db.Exec(`DELETE FROM logs`+where, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func (s *Store) ListRuns(taskID int64, limit int) ([]Run, error) {

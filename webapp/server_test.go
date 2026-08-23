@@ -72,3 +72,49 @@ func TestPauseTaskAPI(t *testing.T) {
 		t.Fatal("pause endpoint did not cancel the running context")
 	}
 }
+
+func TestLogPaginationAndFilteredDeleteAPI(t *testing.T) {
+	store := testStore(t)
+	task, err := store.CreateTask(TaskInput{
+		AlbumURL: "https://ifdian.net/album/44444444444444444444444444444444",
+		VideoDir: "/videos/api-logs", IntervalMinutes: 60, Enabled: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, level := range []string{"info", "error", "info"} {
+		if err := store.AddLog(LogEntry{TaskID: task.ID, Level: level, Event: "test", Message: level}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := NewRunner(store, config.NewConfig("ifdian.net", "/data", "/cookies.txt"), "", "")
+	handler := NewServer(store, runner, "test").Handler()
+
+	listRequest := httptest.NewRequest(http.MethodGet, "/api/logs?task_id=1&level=info&page=1&page_size=1", nil)
+	listResponse := httptest.NewRecorder()
+	handler.ServeHTTP(listResponse, listRequest)
+	if listResponse.Code != http.StatusOK {
+		t.Fatalf("list failed: status=%d body=%s", listResponse.Code, listResponse.Body.String())
+	}
+	var page LogPage
+	if err := json.NewDecoder(listResponse.Body).Decode(&page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 2 || page.TotalPages != 2 || len(page.Items) != 1 {
+		t.Fatalf("unexpected API page: %#v", page)
+	}
+
+	deleteRequest := httptest.NewRequest(http.MethodDelete, "/api/logs?task_id=1&level=error", nil)
+	deleteResponse := httptest.NewRecorder()
+	handler.ServeHTTP(deleteResponse, deleteRequest)
+	if deleteResponse.Code != http.StatusOK || !strings.Contains(deleteResponse.Body.String(), `"deleted":1`) {
+		t.Fatalf("delete failed: status=%d body=%s", deleteResponse.Code, deleteResponse.Body.String())
+	}
+
+	badRequest := httptest.NewRequest(http.MethodDelete, "/api/logs?task_id=not-a-number", nil)
+	badResponse := httptest.NewRecorder()
+	handler.ServeHTTP(badResponse, badRequest)
+	if badResponse.Code != http.StatusBadRequest {
+		t.Fatalf("invalid destructive filter should fail, got %d", badResponse.Code)
+	}
+}

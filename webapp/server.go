@@ -44,6 +44,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/pause", s.pauseTask)
 	mux.HandleFunc("GET /api/tasks/{id}/runs", s.listRuns)
 	mux.HandleFunc("GET /api/logs", s.listLogs)
+	mux.HandleFunc("DELETE /api/logs", s.deleteLogs)
 	mux.Handle("/", staticHandler())
 	return securityHeaders(mux)
 }
@@ -238,12 +239,42 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listLogs(w http.ResponseWriter, r *http.Request) {
-	logs, err := s.store.ListLogs(int64(queryInt(r, "task_id", 0)), queryInt(r, "limit", 200))
+	taskID, err := logTaskIDQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	level, err := logLevelQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	logs, err := s.store.ListLogs(taskID, level,
+		queryInt(r, "page", 1), queryInt(r, "page_size", 50))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, logs)
+}
+
+func (s *Server) deleteLogs(w http.ResponseWriter, r *http.Request) {
+	taskID, err := logTaskIDQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	level, err := logLevelQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	deleted, err := s.store.DeleteLogs(taskID, level)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
 func staticHandler() http.Handler {
@@ -302,6 +333,28 @@ func queryInt(r *http.Request, name string, fallback int) int {
 		return fallback
 	}
 	return value
+}
+
+func logLevelQuery(r *http.Request) (string, error) {
+	level := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("level")))
+	switch level {
+	case "", "info", "debug", "error":
+		return level, nil
+	default:
+		return "", errors.New("无效日志级别")
+	}
+}
+
+func logTaskIDQuery(r *http.Request) (int64, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if raw == "" {
+		return 0, nil
+	}
+	taskID, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || taskID < 0 {
+		return 0, errors.New("无效日志任务 ID")
+	}
+	return taskID, nil
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {

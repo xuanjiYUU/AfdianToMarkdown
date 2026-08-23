@@ -86,6 +86,14 @@ type LogEntry struct {
 	PostTitle string `json:"post_title,omitempty"`
 }
 
+type LogPage struct {
+	Items      []LogEntry `json:"items"`
+	Page       int        `json:"page"`
+	PageSize   int        `json:"page_size"`
+	Total      int        `json:"total"`
+	TotalPages int        `json:"total_pages"`
+}
+
 func ParseAlbumURL(raw string) (canonicalURL string, albumID string, err error) {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)

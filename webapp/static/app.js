@@ -1,4 +1,4 @@
-const state = { tasks: [], logs: [], status: null };
+const state = { tasks: [], logs: [], status: null, logPage: { page: 1, page_size: 50, total: 0, total_pages: 0 } };
 const $ = (selector) => document.querySelector(selector);
 
 async function api(path, options = {}) {
@@ -36,10 +36,13 @@ function statusLabel(status) {
 async function loadAll(showError = false) {
   try {
     const taskFilter = $('#log-task-filter').value || '0';
-    const [status, tasks, logs] = await Promise.all([
-      api('/api/status'), api('/api/tasks'), api(`/api/logs?limit=300&task_id=${encodeURIComponent(taskFilter)}`)
+    const levelFilter = $('#log-level-filter').value || '';
+    const pageSize = Number($('#log-page-size').value) || 50;
+    const params = new URLSearchParams({ task_id: taskFilter, level: levelFilter, page: String(state.logPage.page || 1), page_size: String(pageSize) });
+    const [status, tasks, logPage] = await Promise.all([
+      api('/api/status'), api('/api/tasks'), api(`/api/logs?${params}`)
     ]);
-    state.status = status; state.tasks = tasks; state.logs = logs;
+    state.status = status; state.tasks = tasks; state.logs = logPage.items; state.logPage = logPage;
     render();
   } catch (error) {
     setServiceOffline(error.message);
@@ -48,7 +51,7 @@ async function loadAll(showError = false) {
 }
 
 function render() {
-  renderStatus(); renderTasks(); renderFilters(); renderLogs();
+  renderStatus(); renderTasks(); renderFilters(); renderLogs(); renderLogPagination();
 }
 
 function renderStatus() {
@@ -112,15 +115,23 @@ function renderFilters() {
 }
 
 function renderLogs() {
-  const level = $('#log-level-filter').value;
-  const filtered = state.logs.filter(log => !level || log.level === level);
-  $('#log-list').innerHTML = filtered.map(log => `<tr>
+  $('#log-list').innerHTML = state.logs.map(log => `<tr>
     <td>${formatTime(log.timestamp)}</td><td>${escapeHTML(log.task_name || '系统')}</td>
     <td><span class="level ${escapeHTML(log.level)}">${escapeHTML(log.level)}</span></td>
     <td>${escapeHTML(log.event)}</td>
     <td class="message">${log.post_title ? `<strong>${escapeHTML(log.post_title)}</strong><br>` : ''}${escapeHTML(log.message)}</td>
   </tr>`).join('');
-  $('#log-empty').style.display = filtered.length ? 'none' : 'block';
+  $('#log-empty').style.display = state.logs.length ? 'none' : 'block';
+}
+
+function renderLogPagination() {
+  const page = state.logPage.page || 1;
+  const totalPages = state.logPage.total_pages || 0;
+  $('#log-total').textContent = `共 ${state.logPage.total || 0} 条`;
+  $('#log-page-label').textContent = `第 ${totalPages ? page : 0} / ${totalPages} 页`;
+  $('#log-prev-page').disabled = page <= 1 || totalPages === 0;
+  $('#log-next-page').disabled = totalPages === 0 || page >= totalPages;
+  $('#delete-logs-button').disabled = (state.logPage.total || 0) === 0;
 }
 
 function openTaskDialog(task = null) {
@@ -172,6 +183,23 @@ async function taskAction(event) {
   } catch (error) { toast(error.message, true); }
 }
 
+async function deleteFilteredLogs() {
+  const taskSelect = $('#log-task-filter');
+  const levelSelect = $('#log-level-filter');
+  const taskID = taskSelect.value || '0';
+  const level = levelSelect.value || '';
+  const taskLabel = taskID === '0' ? '全部任务' : `任务“${taskSelect.selectedOptions[0]?.textContent || taskID}”`;
+  const levelLabel = level ? `的“${levelSelect.selectedOptions[0]?.textContent || level}”级别` : '的全部级别';
+  if (!confirm(`确认删除${taskLabel}${levelLabel}日志？此操作不可撤销。`)) return;
+  try {
+    const params = new URLSearchParams({ task_id: taskID, level });
+    const result = await api(`/api/logs?${params}`, { method: 'DELETE' });
+    state.logPage.page = 1;
+    toast(`已删除 ${result.deleted} 条日志`);
+    await loadAll();
+  } catch (error) { toast(error.message, true); }
+}
+
 let toastTimer;
 function toast(message, error = false) {
   const element = $('#toast');
@@ -185,7 +213,11 @@ $('#task-list').addEventListener('click', taskAction);
 $('#task-form').addEventListener('submit', saveTask);
 $('#close-dialog').addEventListener('click', () => $('#task-dialog').close());
 $('#cancel-dialog').addEventListener('click', () => $('#task-dialog').close());
-$('#log-task-filter').addEventListener('change', () => loadAll(true));
-$('#log-level-filter').addEventListener('change', renderLogs);
+$('#log-task-filter').addEventListener('change', () => { state.logPage.page = 1; loadAll(true); });
+$('#log-level-filter').addEventListener('change', () => { state.logPage.page = 1; loadAll(true); });
+$('#log-page-size').addEventListener('change', () => { state.logPage.page = 1; loadAll(true); });
+$('#log-prev-page').addEventListener('click', () => { if (state.logPage.page > 1) { state.logPage.page--; loadAll(true); } });
+$('#log-next-page').addEventListener('click', () => { if (state.logPage.page < state.logPage.total_pages) { state.logPage.page++; loadAll(true); } });
+$('#delete-logs-button').addEventListener('click', deleteFilteredLogs);
 loadAll();
 setInterval(() => loadAll(false), 5000);
