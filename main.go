@@ -8,6 +8,7 @@ import (
 	"AfdianToMarkdown/config"
 	"AfdianToMarkdown/logger"
 	mcpserver "AfdianToMarkdown/mcp"
+	"AfdianToMarkdown/storage"
 	"AfdianToMarkdown/utils"
 	"context"
 	"fmt"
@@ -29,6 +30,7 @@ var (
 	disableComment          bool
 	downloadMediaFlag       bool
 	mediaOnlyFlag           bool
+	videoDirFlag            string
 	skipFailedFlag          bool
 	quickUpdate             bool
 	debugMode               bool
@@ -70,6 +72,7 @@ func main() {
 			&cli.BoolFlag{Name: "disable_comment", Destination: &disableComment, Value: false, Usage: "为true时不下载评论"},
 			&cli.BoolFlag{Name: "download_media", Destination: &downloadMediaFlag, Value: false, Usage: "下载音频和视频文件，默认不下载"},
 			&cli.BoolFlag{Name: "media_only", Destination: &mediaOnlyFlag, Value: false, Usage: "仅下载媒体文件（音频/视频），不保存帖子内容"},
+			&cli.StringFlag{Name: "video_dir", Destination: &videoDirFlag, Value: "", Usage: "递归扫描已有视频并集中保存新视频的目录"},
 			&cli.BoolFlag{Name: "skip_failed", Destination: &skipFailedFlag, Value: false, Usage: "下载失败时跳过继续爬取，默认终止程序"},
 			&cli.BoolFlag{Name: "debug", Destination: &debugMode, Value: false, Usage: "启用调试日志"},
 		},
@@ -99,13 +102,23 @@ func main() {
 			}
 
 			cfg = config.NewConfig(afdianHost, dataDir, cookiePath)
-			cfg.DownloadMedia = downloadMediaFlag
+			cfg.DownloadMedia = downloadMediaFlag || mediaOnlyFlag
 			cfg.MediaOnly = mediaOnlyFlag
+			cfg.VideoDir = videoDirFlag
 			cfg.SkipFailed = skipFailedFlag
 
 			// mcp 子命令不需要加载 Cookie
 			if isMcpSubcommand() {
 				return ctx, nil
+			}
+
+			if cfg.VideoDir != "" {
+				videos, err := storage.ScanExistingVideos(cfg.VideoDir)
+				if err != nil {
+					return ctx, fmt.Errorf("scan video directory: %w", err)
+				}
+				cfg.ExistingVideos = videos
+				slog.Info("已有视频扫描完成", "dir", cfg.VideoDir, "count", len(videos))
 			}
 
 			var err2 error

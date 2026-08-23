@@ -12,7 +12,7 @@
 
 ![image](https://github.com/user-attachments/assets/d27b0f59-95c0-4080-97b9-d544d5424a33)
 
-将复制到的json文本粘贴进与在RELEASE中下载的可执行文件同级（或git clone的项目根目录）的`cookies.json`即可。
+将复制到的json文本粘贴进与在RELEASE中下载的可执行文件同级（或git clone的项目根目录）的`cookies.json`即可。也可以通过 `--cookie` 直接指定浏览器导出的 Netscape cookie 文本文件。
 
 ![image](https://github.com/user-attachments/assets/3c9a4a26-fa94-4c38-a69d-359a536446b1)
 
@@ -28,6 +28,8 @@
 | `--disable_comment` | 为 true 时不下载评论 | `false` |
 | `--debug` | 启用调试日志 | `false` |
 | `--download_media` | 下载post中的音视频资源 | `false` |
+| `--media_only` | 仅下载音视频，不保存正文、图片和评论 | `false` |
+| `--video_dir` | 递归扫描已有视频并集中保存新视频的目录 | 空（使用各文章目录下的 `.assets`） |
 | `--skip_failed` | 下载post失败后是否跳过，为false时退出 | `false` |
 
 ### 构建
@@ -135,6 +137,14 @@ $ .\AfdianToMarkdown.exe -h
 
 ```shell
 .\AfdianToMarkdown.exe album -u https://afdian.com/album/aaa --download_media
+```
+
+仅下载媒体，并把视频集中保存到指定目录。程序启动时会递归扫描常见视频格式，按文章标题匹配并跳过已经存在的视频：
+
+```shell
+./AfdianToMarkdown --host="ifdian.net" --cookie ./cookies.json \
+  --media_only --video_dir "/data/videos/_all_videos" \
+  album -u https://ifdian.net/album/aaa
 ```
 
 ### MCP Server 模式

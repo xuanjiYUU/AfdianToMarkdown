@@ -10,6 +10,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	retry "github.com/avast/retry-go/v4"
@@ -55,10 +57,55 @@ func ReadCookiesFromFile(filePath string) ([]Cookie, error) {
 	}
 
 	var cookies []Cookie
-	if err := json.Unmarshal(data, &cookies); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal cookies: %w", err)
+	if json.Valid(data) {
+		if err := json.Unmarshal(data, &cookies); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal cookies: %w", err)
+		}
+		return cookies, nil
 	}
 
+	return parseNetscapeCookies(string(data))
+}
+
+func parseNetscapeCookies(data string) ([]Cookie, error) {
+	var cookies []Cookie
+	for lineNumber, line := range strings.Split(data, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+
+		httpOnly := false
+		if strings.HasPrefix(line, "#HttpOnly_") {
+			httpOnly = true
+			line = strings.TrimPrefix(line, "#HttpOnly_")
+		} else if strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		fields := strings.Split(line, "\t")
+		if len(fields) < 7 {
+			return nil, fmt.Errorf("invalid Netscape cookie at line %d: expected 7 tab-separated fields", lineNumber+1)
+		}
+		expires, err := strconv.ParseFloat(fields[4], 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid Netscape cookie expiry at line %d: %w", lineNumber+1, err)
+		}
+		cookies = append(cookies, Cookie{
+			Domain:     fields[0],
+			Expiration: expires,
+			HostOnly:   !strings.EqualFold(fields[1], "TRUE"),
+			HTTPOnly:   httpOnly,
+			Name:       fields[5],
+			Path:       fields[2],
+			Secure:     strings.EqualFold(fields[3], "TRUE"),
+			Session:    expires == 0,
+			Value:      strings.Join(fields[6:], "\t"),
+		})
+	}
+	if len(cookies) == 0 {
+		return nil, errors.New("no cookies found in Netscape cookie file")
+	}
 	return cookies, nil
 }
 

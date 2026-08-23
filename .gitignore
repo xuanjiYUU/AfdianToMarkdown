@@ -18,6 +18,7 @@ Thumbs.db
 .env*
 data/
 cookies.json
+cookies.txt
 
 # 归档文件
 /archive

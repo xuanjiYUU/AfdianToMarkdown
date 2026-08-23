@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+VIDEO_DIR='/tmp/zfsv3/sata11/18506143416/data/视频/ASMR/椰子/_all_videos'
+
+exec "$APP_DIR/AfdianToMarkdown" \
+  --host='ifdian.net' \
+  --dir="$APP_DIR/data" \
+  --cookie="$APP_DIR/cookies.txt" \
+  --media_only \
+  --video_dir="$VIDEO_DIR" \
+  "$@"

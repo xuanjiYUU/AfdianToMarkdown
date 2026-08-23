@@ -6,6 +6,7 @@ import (
 	"AfdianToMarkdown/utils"
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,16 +20,21 @@ import (
 // SavePostIfNotExist 检查文件是否存在，不存在则下载并保存文章
 func SavePostIfNotExist(cfg *config.Config, filePath string, article afdian.Post, authToken string, disableComment bool, converter *md.Converter) (skipped bool, err error) {
 	if cfg.MediaOnly {
+		if existing, ok := findExistingVideo(cfg, article.Name); ok {
+			slog.Info("视频已存在，跳过帖子", "article", article.Name, "path", existing)
+			return true, nil
+		}
+
 		// 媒体专用模式：只下载音频/视频，不保存帖子内容
 		_, audio, video, err := afdian.GetPostContent(cfg, article.Url, authToken, converter)
 		if err != nil {
 			return false, err
 		}
-		_, err = downloadMedia(filePath, article.Name, audio, "audio", true)
+		_, _, err = downloadMediaFile(cfg, filePath, article.Name, audio, "audio")
 		if err != nil {
 			return false, err
 		}
-		_, err = downloadMedia(filePath, article.Name, video, "video", true)
+		_, _, err = downloadMediaFile(cfg, filePath, article.Name, video, "video")
 		if err != nil {
 			return false, err
 		}
@@ -128,21 +134,36 @@ func renderMedia(cfg *config.Config, filePath, articleName, mediaUrl, label stri
 
 	src := mediaUrl
 	if cfg.DownloadMedia {
-		if local, err := downloadMediaFile(filePath, articleName, mediaUrl, label); err != nil {
+		if local, skipped, err := downloadMediaFile(cfg, filePath, articleName, mediaUrl, label); err != nil {
 			slog.Error("Failed to download media", "label", label, "url", mediaUrl, "error", err)
 		} else {
 			src = local
+			if !skipped {
+				afdian.MediaDownloadDelay()
+			}
 		}
-		afdian.MediaDownloadDelay()
 	}
 
 	return fmt.Sprintf("<%s controls src=\"%s\"></%s>\n\n", label, src, label)
 }
 
-func downloadMediaFile(filePath, articleName, mediaUrl, label string) (string, error) {
+func downloadMediaFile(cfg *config.Config, filePath, articleName, mediaUrl, label string) (local string, skipped bool, err error) {
+	if mediaUrl == "" {
+		return "", false, nil
+	}
+	if label == "video" {
+		if existing, ok := findExistingVideo(cfg, articleName); ok {
+			slog.Info("Video exists, skipping download", "article", articleName, "path", existing)
+			return existing, true, nil
+		}
+	}
+
 	assetsDir := filepath.Join(filepath.Dir(filePath), utils.ImgDir)
+	if label == "video" && cfg.VideoDir != "" {
+		assetsDir = cfg.VideoDir
+	}
 	if err := os.MkdirAll(assetsDir, os.ModePerm); err != nil {
-		return "", fmt.Errorf("create assets directory error: %v", err)
+		return "", false, fmt.Errorf("create media directory error: %v", err)
 	}
 
 	ext := filepath.Ext(strings.SplitN(mediaUrl, "?", 2)[0])
@@ -155,6 +176,15 @@ func downloadMediaFile(filePath, articleName, mediaUrl, label string) (string, e
 	}
 	localFileName := fmt.Sprintf("%s_%s%s", utils.ToSafeFilename(articleName), label, ext)
 	localFilePath := filepath.Join(assetsDir, localFileName)
+	if _, err := os.Stat(localFilePath); err == nil {
+		if label == "video" {
+			rememberVideo(cfg, localFilePath)
+		}
+		slog.Info("Media file exists, skipping download", "label", label, "article", articleName, "path", localFilePath)
+		return localFilePath, true, nil
+	} else if !os.IsNotExist(err) {
+		return "", false, fmt.Errorf("stat media file: %w", err)
+	}
 
 	slog.Info("Downloading media", "label", label, "article", articleName, "url", mediaUrl)
 	if err := requests.
@@ -162,8 +192,74 @@ func downloadMediaFile(filePath, articleName, mediaUrl, label string) (string, e
 		Header("user-agent", afdian.ChromeUserAgent).
 		ToFile(localFilePath).
 		Fetch(context.Background()); err != nil {
-		return "", err
+		return "", false, err
+	}
+	if label == "video" {
+		rememberVideo(cfg, localFilePath)
 	}
 
-	return path.Join(utils.ImgDir, localFileName), nil
+	if label == "video" && cfg.VideoDir != "" {
+		return localFilePath, false, nil
+	}
+	return path.Join(utils.ImgDir, localFileName), false, nil
+}
+
+var videoExtensions = map[string]struct{}{
+	".3gp": {}, ".avi": {}, ".flv": {}, ".m2ts": {}, ".m4v": {}, ".mkv": {},
+	".mov": {}, ".mp4": {}, ".mpeg": {}, ".mpg": {}, ".mts": {}, ".ts": {}, ".webm": {}, ".wmv": {},
+}
+
+// ScanExistingVideos 递归扫描目录并建立大小写不敏感的视频标题索引。
+func ScanExistingVideos(videoDir string) (map[string]string, error) {
+	if err := os.MkdirAll(videoDir, 0o755); err != nil {
+		return nil, err
+	}
+	videos := make(map[string]string)
+	err := filepath.WalkDir(videoDir, func(filePath string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		if _, ok := videoExtensions[ext]; !ok {
+			return nil
+		}
+		rememberVideoIn(videos, filePath)
+		return nil
+	})
+	return videos, err
+}
+
+func articleKey(name string) string {
+	return strings.ToLower(strings.TrimSpace(utils.ToSafeFilename(name)))
+}
+
+func rememberVideoIn(index map[string]string, filePath string) {
+	if index == nil {
+		return
+	}
+	name := filepath.Base(filePath)
+	key := articleKey(strings.TrimSuffix(name, filepath.Ext(name)))
+	if strings.HasSuffix(key, "_video") {
+		key = strings.TrimSuffix(key, "_video")
+	}
+	index[key] = filePath
+}
+
+func rememberVideo(cfg *config.Config, filePath string) {
+	if cfg.ExistingVideos == nil {
+		cfg.ExistingVideos = make(map[string]string)
+	}
+	rememberVideoIn(cfg.ExistingVideos, filePath)
+}
+
+func findExistingVideo(cfg *config.Config, articleName string) (string, bool) {
+	if cfg == nil || len(cfg.ExistingVideos) == 0 {
+		return "", false
+	}
+	key := articleKey(articleName)
+	existing, ok := cfg.ExistingVideos[key]
+	return existing, ok
 }
