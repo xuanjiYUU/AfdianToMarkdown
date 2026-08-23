@@ -147,6 +147,24 @@ $ .\AfdianToMarkdown.exe -h
   album -u https://ifdian.net/album/aaa
 ```
 
+### Web 多相册定时下载
+
+启动内置管理页面：
+
+```shell
+./AfdianToMarkdown --host ifdian.net --cookie ./cookies.txt \
+  --dir ./data --video_dir /data/videos/default \
+  web --addr 0.0.0.0:18080 --db ./web/afdian-web.db
+```
+
+打开 `http://服务器地址:18080` 后可以添加多个相册任务。每个任务可独立设置：
+
+- 视频下载目录和检查周期；
+- 启用、暂停、立即检查；
+- 首次创建后是否立即建立完整帖子缓存。
+
+所有任务共用一个 SQLite 缓存数据库。首次运行会完整读取相册并记录帖子状态；后续按最新到最旧分页，遇到整页均已缓存时停止，从而避免每次全量检索。标题匹配到已有视频会跳过，失败项目会在后续运行重试。页面和 systemd 日志都会记录运行时间、下载、跳过与错误信息。
+
 ### MCP Server 模式
 
 本程序支持作为 [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) 服务器运行，让 AI 助手（如 Claude Desktop）直接检索已下载的文档。

@@ -263,3 +263,13 @@ func findExistingVideo(cfg *config.Config, articleName string) (string, bool) {
 	existing, ok := cfg.ExistingVideos[key]
 	return existing, ok
 }
+
+// FindExistingVideo 按当前文件名归一化规则查找已有视频。
+func FindExistingVideo(cfg *config.Config, articleName string) (string, bool) {
+	return findExistingVideo(cfg, articleName)
+}
+
+// DownloadVideoIfMissing 下载单个视频；已有同标题视频时返回 skipped=true。
+func DownloadVideoIfMissing(cfg *config.Config, filePath, articleName, videoURL string) (local string, skipped bool, err error) {
+	return downloadMediaFile(cfg, filePath, articleName, videoURL, "video")
+}

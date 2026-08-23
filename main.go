@@ -10,9 +10,13 @@ import (
 	mcpserver "AfdianToMarkdown/mcp"
 	"AfdianToMarkdown/storage"
 	"AfdianToMarkdown/utils"
+	"AfdianToMarkdown/webapp"
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	md "github.com/JohannesKaufmann/html-to-markdown"
@@ -42,14 +46,17 @@ var (
 	cfg *config.Config
 )
 
-// isMcpSubcommand 检查当前是否为 mcp 子命令
-func isMcpSubcommand() bool {
+func isSubcommand(name string) bool {
 	for _, arg := range os.Args[1:] {
-		if arg == "mcp" {
+		if arg == name {
 			return true
 		}
 	}
 	return false
+}
+
+func isLongRunningSubcommand() bool {
+	return isSubcommand("mcp") || isSubcommand("web")
 }
 
 func main() {
@@ -108,11 +115,11 @@ func main() {
 			cfg.SkipFailed = skipFailedFlag
 
 			// mcp 子命令不需要加载 Cookie
-			if isMcpSubcommand() {
+			if isSubcommand("mcp") {
 				return ctx, nil
 			}
 
-			if cfg.VideoDir != "" {
+			if cfg.VideoDir != "" && !isSubcommand("web") {
 				videos, err := storage.ScanExistingVideos(cfg.VideoDir)
 				if err != nil {
 					return ctx, fmt.Errorf("scan video directory: %w", err)
@@ -130,7 +137,7 @@ func main() {
 		},
 		After: func(ctx context.Context, cmd *cli.Command) error {
 			// mcp 子命令是长驻进程，不需要打印耗时
-			if isMcpSubcommand() {
+			if isLongRunningSubcommand() {
 				return nil
 			}
 			//记录结束时间
@@ -140,6 +147,38 @@ func main() {
 			return nil
 		},
 		Commands: []*cli.Command{
+			{
+				Name:  "web",
+				Usage: "启动多相册增量定时下载 Web 管理服务",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "addr", Value: "0.0.0.0:18080", Usage: "Web 监听地址（格式: host:port）"},
+					&cli.StringFlag{Name: "db", Value: "", Usage: "共享 SQLite 缓存数据库路径"},
+				},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					appDir, err := utils.ResolveAppDir()
+					if err != nil {
+						return err
+					}
+					if cfg.VideoDir == "" {
+						cfg.VideoDir = filepath.Join(cfg.DataDir, "_all_videos")
+					}
+					dbPath := cmd.String("db")
+					if dbPath == "" {
+						dbPath = filepath.Join(appDir, "web", "afdian-web.db")
+					}
+					store, err := webapp.OpenStore(dbPath)
+					if err != nil {
+						return err
+					}
+					defer func() { _ = store.Close() }()
+					runner := webapp.NewRunner(store, cfg, cookieString, authToken)
+					server := webapp.NewServer(store, runner, version)
+					serviceCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+					defer stop()
+					slog.Info("Web 定时服务启动中", "addr", cmd.String("addr"), "db", dbPath, "defaultVideoDir", cfg.VideoDir)
+					return server.Serve(serviceCtx, cmd.String("addr"))
+				},
+			},
 			{
 				Name:  "motions",
 				Usage: "下载指定作者的所有动态",

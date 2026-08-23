@@ -1,0 +1,189 @@
+const state = { tasks: [], logs: [], status: null };
+const $ = (selector) => document.querySelector(selector);
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, ...options });
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `请求失败 (${response.status})`);
+  return data;
+}
+
+function escapeHTML(value = '') {
+  return String(value).replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
+}
+
+function formatTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { hour12: false });
+}
+
+function relativeTime(value) {
+  if (!value) return '未安排';
+  const seconds = Math.round((new Date(value).getTime() - Date.now()) / 1000);
+  if (seconds <= 0) return '即将执行';
+  if (seconds < 60) return `${seconds} 秒后`;
+  if (seconds < 3600) return `${Math.ceil(seconds / 60)} 分钟后`;
+  if (seconds < 86400) return `${Math.ceil(seconds / 3600)} 小时后`;
+  return `${Math.ceil(seconds / 86400)} 天后`;
+}
+
+function statusLabel(status) {
+  return ({ never: '未运行', running: '运行中', success: '正常', partial: '部分失败', failed: '失败' })[status] || status || '未知';
+}
+
+async function loadAll(showError = false) {
+  try {
+    const taskFilter = $('#log-task-filter').value || '0';
+    const [status, tasks, logs] = await Promise.all([
+      api('/api/status'), api('/api/tasks'), api(`/api/logs?limit=300&task_id=${encodeURIComponent(taskFilter)}`)
+    ]);
+    state.status = status; state.tasks = tasks; state.logs = logs;
+    render();
+  } catch (error) {
+    setServiceOffline(error.message);
+    if (showError) toast(error.message, true);
+  }
+}
+
+function render() {
+  renderStatus(); renderTasks(); renderFilters(); renderLogs();
+}
+
+function renderStatus() {
+  const status = state.status;
+  const service = $('#service-status');
+  service.className = 'service-pill online';
+  service.innerHTML = '<span></span>服务正常';
+  $('#task-count').textContent = state.tasks.length;
+  $('#running-count').textContent = status.runner.running_task_id ? '1' : '0';
+  $('#download-count').textContent = state.tasks.reduce((sum, task) => sum + task.downloaded, 0);
+  const uptime = Math.max(0, Date.now() - new Date(status.started_at).getTime());
+  const hours = Math.floor(uptime / 3600000);
+  $('#uptime').textContent = hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+  $('#version').textContent = status.version || 'dev';
+}
+
+function setServiceOffline(message) {
+  const service = $('#service-status');
+  service.className = 'service-pill offline';
+  service.innerHTML = `<span></span>${escapeHTML(message || '连接失败')}`;
+}
+
+function renderTasks() {
+  const list = $('#task-list');
+  const runningID = state.status?.runner?.running_task_id || 0;
+  list.innerHTML = state.tasks.map(task => {
+    const running = runningID === task.id;
+    const displayName = task.name || `相册 ${task.album_id.slice(0, 8)}`;
+    return `<article class="task-card ${running ? 'running' : ''}">
+      <div class="task-top">
+        <div class="task-title"><h3 title="${escapeHTML(displayName)}">${escapeHTML(displayName)}</h3>
+          <a href="${escapeHTML(task.album_url)}" target="_blank" rel="noreferrer">${escapeHTML(task.album_url)}</a></div>
+        <span class="badge ${running ? 'running' : task.last_status}">${running ? '运行中' : statusLabel(task.last_status)}</span>
+      </div>
+      <div class="task-metrics">
+        <div class="metric"><span>周期</span><strong>${task.interval_minutes} 分钟</strong></div>
+        <div class="metric"><span>已缓存</span><strong>${task.seen_posts}</strong></div>
+        <div class="metric"><span>已下载</span><strong>${task.downloaded}</strong></div>
+        <div class="metric"><span>下次检查</span><strong>${task.enabled ? relativeTime(task.next_run_at) : '已停用'}</strong></div>
+      </div>
+      <p class="task-path" title="${escapeHTML(task.video_dir)}">下载到：${escapeHTML(task.video_dir)}</p>
+      <p class="task-message">${escapeHTML(task.last_message || (task.full_scan_done ? '增量缓存已就绪' : '等待首次扫描'))}<br><small>上次：${formatTime(task.last_run_at)}</small></p>
+      <div class="task-actions">
+        <button class="button small primary" data-action="run" data-id="${task.id}" ${running ? 'disabled' : ''}>立即检查</button>
+        <button class="button small secondary" data-action="edit" data-id="${task.id}" ${running ? 'disabled' : ''}>编辑</button>
+        <button class="button small secondary" data-action="toggle" data-id="${task.id}">${task.enabled ? '暂停' : '启用'}</button>
+        <button class="button small danger" data-action="delete" data-id="${task.id}" ${running ? 'disabled' : ''}>删除</button>
+      </div>
+    </article>`;
+  }).join('');
+  $('#task-empty').classList.toggle('visible', state.tasks.length === 0);
+}
+
+function renderFilters() {
+  const select = $('#log-task-filter');
+  const current = select.value;
+  select.innerHTML = '<option value="0">全部任务</option>' + state.tasks.map(task =>
+    `<option value="${task.id}">${escapeHTML(task.name || task.album_id.slice(0, 8))}</option>`).join('');
+  select.value = [...select.options].some(option => option.value === current) ? current : '0';
+}
+
+function renderLogs() {
+  const level = $('#log-level-filter').value;
+  const filtered = state.logs.filter(log => !level || log.level === level);
+  $('#log-list').innerHTML = filtered.map(log => `<tr>
+    <td>${formatTime(log.timestamp)}</td><td>${escapeHTML(log.task_name || '系统')}</td>
+    <td><span class="level ${escapeHTML(log.level)}">${escapeHTML(log.level)}</span></td>
+    <td>${escapeHTML(log.event)}</td>
+    <td class="message">${log.post_title ? `<strong>${escapeHTML(log.post_title)}</strong><br>` : ''}${escapeHTML(log.message)}</td>
+  </tr>`).join('');
+  $('#log-empty').style.display = filtered.length ? 'none' : 'block';
+}
+
+function openTaskDialog(task = null) {
+  $('#dialog-title').textContent = task ? '编辑相册任务' : '添加相册任务';
+  $('#task-id').value = task?.id || '';
+  $('#task-name').value = task?.name || '';
+  $('#album-url').value = task?.album_url || '';
+  $('#video-dir').value = task?.video_dir || state.status?.default_video_dir || '';
+  $('#interval-minutes').value = task?.interval_minutes || 60;
+  $('#task-enabled').checked = task ? task.enabled : true;
+  $('#run-now').checked = !task;
+  $('#form-error').textContent = '';
+  $('#task-dialog').showModal();
+}
+
+async function saveTask(event) {
+  event.preventDefault();
+  const id = $('#task-id').value;
+  const payload = {
+    name: $('#task-name').value.trim(), album_url: $('#album-url').value.trim(),
+    video_dir: $('#video-dir').value.trim(),
+    interval_minutes: Number($('#interval-minutes').value), enabled: $('#task-enabled').checked,
+    run_now: $('#run-now').checked
+  };
+  try {
+    await api(id ? `/api/tasks/${id}` : '/api/tasks', { method: id ? 'PUT' : 'POST', body: JSON.stringify(payload) });
+    $('#task-dialog').close(); toast(id ? '任务已更新' : '任务已创建'); await loadAll();
+  } catch (error) { $('#form-error').textContent = error.message; }
+}
+
+async function taskAction(event) {
+  const button = event.target.closest('[data-action]');
+  if (!button) return;
+  const task = state.tasks.find(item => item.id === Number(button.dataset.id));
+  if (!task) return;
+  try {
+    if (button.dataset.action === 'edit') return openTaskDialog(task);
+    if (button.dataset.action === 'run') { await api(`/api/tasks/${task.id}/run`, { method: 'POST', body: '{}' }); toast('任务已加入队列'); }
+    if (button.dataset.action === 'toggle') {
+      await api(`/api/tasks/${task.id}`, { method: 'PUT', body: JSON.stringify({ name: task.name, album_url: task.album_url, video_dir: task.video_dir, interval_minutes: task.interval_minutes, enabled: !task.enabled, run_now: false }) });
+      toast(task.enabled ? '任务已暂停' : '任务已启用');
+    }
+    if (button.dataset.action === 'delete') {
+      if (!confirm(`确认删除“${task.name || task.album_id}”及其缓存和日志？已下载视频不会删除。`)) return;
+      await api(`/api/tasks/${task.id}`, { method: 'DELETE' }); toast('任务已删除');
+    }
+    await loadAll();
+  } catch (error) { toast(error.message, true); }
+}
+
+let toastTimer;
+function toast(message, error = false) {
+  const element = $('#toast');
+  element.textContent = message; element.className = `toast visible${error ? ' error' : ''}`;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => element.className = 'toast', 3000);
+}
+
+$('#new-task-button').addEventListener('click', () => openTaskDialog());
+$('#refresh-button').addEventListener('click', () => loadAll(true));
+$('#task-list').addEventListener('click', taskAction);
+$('#task-form').addEventListener('submit', saveTask);
+$('#close-dialog').addEventListener('click', () => $('#task-dialog').close());
+$('#cancel-dialog').addEventListener('click', () => $('#task-dialog').close());
+$('#log-task-filter').addEventListener('change', () => loadAll(true));
+$('#log-level-filter').addEventListener('change', renderLogs);
+loadAll();
+setInterval(() => loadAll(false), 5000);

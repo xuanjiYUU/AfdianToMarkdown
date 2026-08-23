@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Afdian 视频定时中心</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">NAS AUTOMATION</p>
+      <h1>Afdian 视频定时中心</h1>
+      <p class="subtitle">缓存增量检索 · 标题去重 · 下载日志</p>
+    </div>
+    <div class="top-actions">
+      <div id="service-status" class="service-pill"><span></span>正在连接</div>
+      <button id="refresh-button" class="button secondary">刷新</button>
+      <button id="new-task-button" class="button primary">添加相册</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="summary-grid" aria-label="服务概览">
+      <article class="summary-card">
+        <span>相册任务</span><strong id="task-count">0</strong><small>可独立设置周期</small>
+      </article>
+      <article class="summary-card">
+        <span>正在执行</span><strong id="running-count">0</strong><small>顺序下载，避免冲突</small>
+      </article>
+      <article class="summary-card">
+        <span>累计下载</span><strong id="download-count">0</strong><small>由任务缓存记录</small>
+      </article>
+      <article class="summary-card">
+        <span>服务运行</span><strong id="uptime">—</strong><small id="version">等待状态</small>
+      </article>
+    </section>
+
+    <section class="section-block">
+      <div class="section-heading">
+        <div><p class="eyebrow">SCHEDULES</p><h2>相册任务</h2></div>
+        <p>首次建立完整缓存，后续遇到整页已见记录即停止翻页。</p>
+      </div>
+      <div id="task-list" class="task-grid"></div>
+      <div id="task-empty" class="empty-state">
+        <div class="empty-icon">＋</div>
+        <h3>还没有定时任务</h3>
+        <p>添加一个相册，设置检查周期；可选择创建后立即进行首次扫描。</p>
+      </div>
+    </section>
+
+    <section class="section-block logs-block">
+      <div class="section-heading log-heading">
+        <div><p class="eyebrow">ACTIVITY</p><h2>运行日志</h2></div>
+        <div class="filters">
+          <select id="log-task-filter" aria-label="筛选任务"><option value="0">全部任务</option></select>
+          <select id="log-level-filter" aria-label="筛选级别">
+            <option value="">全部级别</option><option value="info">信息</option>
+            <option value="error">错误</option><option value="debug">调试</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>时间</th><th>任务</th><th>级别</th><th>事件</th><th>内容</th></tr></thead>
+          <tbody id="log-list"></tbody>
+        </table>
+      </div>
+      <div id="log-empty" class="empty-row">暂无日志</div>
+    </section>
+  </main>
+
+  <dialog id="task-dialog">
+    <form id="task-form" method="dialog">
+      <div class="dialog-header">
+        <div><p class="eyebrow">ALBUM SCHEDULE</p><h2 id="dialog-title">添加相册任务</h2></div>
+        <button type="button" id="close-dialog" class="icon-button" aria-label="关闭">×</button>
+      </div>
+      <input type="hidden" id="task-id">
+      <label>任务名称 <span>可选</span><input id="task-name" maxlength="120" placeholder="例如：椰子 40档视频"></label>
+      <label>相册地址 <input id="album-url" type="url" required placeholder="https://ifdian.net/album/..." autocomplete="off"></label>
+      <label>视频下载目录 <input id="video-dir" required placeholder="/绝对路径/到/视频目录" autocomplete="off"></label>
+      <label>检查周期
+        <div class="interval-field"><input id="interval-minutes" type="number" required min="5" max="43200" value="60"><span>分钟</span></div>
+      </label>
+      <div class="check-grid">
+        <label class="check"><input id="task-enabled" type="checkbox" checked><span><strong>启用定时器</strong><small>服务会按周期自动检查</small></span></label>
+        <label class="check"><input id="run-now" type="checkbox" checked><span><strong>立即首次扫描</strong><small>创建或保存后立刻执行</small></span></label>
+      </div>
+      <p id="form-error" class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" id="cancel-dialog" class="button secondary">取消</button>
+        <button type="submit" class="button primary">保存任务</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,135 @@
+package webapp
+
+import (
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var albumIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+
+type Task struct {
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	AlbumURL        string `json:"album_url"`
+	AlbumID         string `json:"album_id"`
+	VideoDir        string `json:"video_dir"`
+	IntervalMinutes int    `json:"interval_minutes"`
+	Enabled         bool   `json:"enabled"`
+	FullScanDone    bool   `json:"full_scan_done"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+	LastRunAt       string `json:"last_run_at,omitempty"`
+	NextRunAt       string `json:"next_run_at,omitempty"`
+	LastStatus      string `json:"last_status"`
+	LastMessage     string `json:"last_message"`
+	SeenPosts       int    `json:"seen_posts"`
+	Downloaded      int    `json:"downloaded"`
+}
+
+type TaskInput struct {
+	Name            string `json:"name"`
+	AlbumURL        string `json:"album_url"`
+	VideoDir        string `json:"video_dir"`
+	IntervalMinutes int    `json:"interval_minutes"`
+	Enabled         bool   `json:"enabled"`
+	RunNow          bool   `json:"run_now"`
+}
+
+type SeenPost struct {
+	TaskID      int64
+	PostID      string
+	Title       string
+	PostURL     string
+	PublishTime string
+	Status      string
+	VideoPath   string
+	LastError   string
+}
+
+type Run struct {
+	ID           int64  `json:"id"`
+	TaskID       int64  `json:"task_id"`
+	StartedAt    string `json:"started_at"`
+	FinishedAt   string `json:"finished_at,omitempty"`
+	Status       string `json:"status"`
+	CheckedPosts int    `json:"checked_posts"`
+	NewPosts     int    `json:"new_posts"`
+	Downloaded   int    `json:"downloaded"`
+	Skipped      int    `json:"skipped"`
+	NoVideo      int    `json:"no_video"`
+	Failed       int    `json:"failed"`
+	Message      string `json:"message"`
+}
+
+type RunStats struct {
+	CheckedPosts int
+	NewPosts     int
+	Downloaded   int
+	Skipped      int
+	NoVideo      int
+	Failed       int
+}
+
+type LogEntry struct {
+	ID        int64  `json:"id"`
+	TaskID    int64  `json:"task_id,omitempty"`
+	TaskName  string `json:"task_name,omitempty"`
+	RunID     int64  `json:"run_id,omitempty"`
+	Timestamp string `json:"timestamp"`
+	Level     string `json:"level"`
+	Event     string `json:"event"`
+	Message   string `json:"message"`
+	PostTitle string `json:"post_title,omitempty"`
+}
+
+func ParseAlbumURL(raw string) (canonicalURL string, albumID string, err error) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" {
+		return "", "", fmt.Errorf("相册地址必须是有效的 HTTPS URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "ifdian.net" && host != "afdian.com" {
+		return "", "", fmt.Errorf("仅支持 ifdian.net 或 afdian.com")
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) != 2 || parts[0] != "album" || !albumIDPattern.MatchString(parts[1]) {
+		return "", "", fmt.Errorf("相册地址格式应为 https://ifdian.net/album/32位ID")
+	}
+	albumID = strings.ToLower(parts[1])
+	return fmt.Sprintf("https://%s/album/%s", host, albumID), albumID, nil
+}
+
+func ValidateTaskInput(input *TaskInput) error {
+	input.Name = strings.TrimSpace(input.Name)
+	if len([]rune(input.Name)) > 120 {
+		return fmt.Errorf("任务名称不能超过 120 个字符")
+	}
+	if input.IntervalMinutes == 0 {
+		input.IntervalMinutes = 60
+	}
+	if input.IntervalMinutes < 5 || input.IntervalMinutes > 43200 {
+		return fmt.Errorf("检查周期必须在 5 到 43200 分钟之间")
+	}
+	canonical, _, err := ParseAlbumURL(input.AlbumURL)
+	if err != nil {
+		return err
+	}
+	input.AlbumURL = canonical
+	input.VideoDir = filepath.Clean(strings.TrimSpace(input.VideoDir))
+	if input.VideoDir == "." || !filepath.IsAbs(input.VideoDir) {
+		return fmt.Errorf("下载目录必须是绝对路径")
+	}
+	if input.VideoDir == string(filepath.Separator) {
+		return fmt.Errorf("下载目录不能是根目录")
+	}
+	return nil
+}
+
+func nowText() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}
