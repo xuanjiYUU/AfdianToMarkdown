@@ -6,11 +6,15 @@ import (
 	"AfdianToMarkdown/utils"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/carlmjohnson/requests"
@@ -148,10 +152,35 @@ func renderMedia(cfg *config.Config, filePath, articleName, mediaUrl, label stri
 }
 
 func downloadMediaFile(cfg *config.Config, filePath, articleName, mediaUrl, label string) (local string, skipped bool, err error) {
-	return downloadMediaFileContext(context.Background(), cfg, filePath, articleName, mediaUrl, label)
+	return downloadMediaFileContext(context.Background(), cfg, filePath, articleName, mediaUrl, label, nil)
 }
 
-func downloadMediaFileContext(ctx context.Context, cfg *config.Config, filePath, articleName, mediaUrl, label string) (local string, skipped bool, err error) {
+// MediaProgress describes one streaming media download. TotalBytes is zero when
+// the server does not provide a Content-Length header.
+type MediaProgress struct {
+	FilePath        string
+	DownloadedBytes int64
+	TotalBytes      int64
+	Elapsed         time.Duration
+	BytesPerSecond  float64
+}
+
+type MediaProgressFunc func(MediaProgress)
+
+var mediaHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	},
+}
+
+func downloadMediaFileContext(ctx context.Context, cfg *config.Config, filePath, articleName, mediaUrl, label string, progress MediaProgressFunc) (local string, skipped bool, err error) {
 	if mediaUrl == "" {
 		return "", false, nil
 	}
@@ -191,12 +220,7 @@ func downloadMediaFileContext(ctx context.Context, cfg *config.Config, filePath,
 	}
 
 	slog.Info("Downloading media", "label", label, "article", articleName, "url", mediaUrl)
-	if err := requests.
-		URL(mediaUrl).
-		Header("user-agent", afdian.ChromeUserAgent).
-		ToFile(localFilePath).
-		Fetch(ctx); err != nil {
-		_ = os.Remove(localFilePath)
+	if err := streamMediaFile(ctx, mediaUrl, localFilePath, progress); err != nil {
 		return "", false, err
 	}
 	if label == "video" {
@@ -207,6 +231,91 @@ func downloadMediaFileContext(ctx context.Context, cfg *config.Config, filePath,
 		return localFilePath, false, nil
 	}
 	return path.Join(utils.ImgDir, localFileName), false, nil
+}
+
+func streamMediaFile(ctx context.Context, mediaURL, localFilePath string, progress MediaProgressFunc) (err error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("user-agent", afdian.ChromeUserAgent)
+	response, err := mediaHTTPClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		_, _ = io.CopyN(io.Discard, response.Body, 4096)
+		return fmt.Errorf("download media: unexpected HTTP status %s", response.Status)
+	}
+
+	partPath := localFilePath + ".part"
+	file, err := os.OpenFile(partPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	completed := false
+	defer func() {
+		_ = file.Close()
+		if !completed {
+			_ = os.Remove(partPath)
+		}
+	}()
+
+	started := time.Now()
+	lastUpdate := started.Add(-time.Second)
+	var downloaded int64
+	report := func(force bool) {
+		if progress == nil {
+			return
+		}
+		now := time.Now()
+		if !force && now.Sub(lastUpdate) < 250*time.Millisecond {
+			return
+		}
+		elapsed := now.Sub(started)
+		speed := float64(0)
+		if elapsed > 0 {
+			speed = float64(downloaded) / elapsed.Seconds()
+		}
+		progress(MediaProgress{FilePath: localFilePath, DownloadedBytes: downloaded,
+			TotalBytes: max(response.ContentLength, 0), Elapsed: elapsed, BytesPerSecond: speed})
+		lastUpdate = now
+	}
+	report(true)
+	buffer := make([]byte, 1024*1024)
+	for {
+		readCount, readErr := response.Body.Read(buffer)
+		if readCount > 0 {
+			written, writeErr := file.Write(buffer[:readCount])
+			downloaded += int64(written)
+			report(false)
+			if writeErr != nil {
+				return writeErr
+			}
+			if written != readCount {
+				return io.ErrShortWrite
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	report(true)
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(partPath, localFilePath); err != nil {
+		return err
+	}
+	completed = true
+	return nil
 }
 
 var videoExtensions = map[string]struct{}{
@@ -281,5 +390,11 @@ func DownloadVideoIfMissing(cfg *config.Config, filePath, articleName, videoURL 
 
 // DownloadVideoIfMissingContext 下载单个视频，并允许取消进行中的 HTTP 请求。
 func DownloadVideoIfMissingContext(ctx context.Context, cfg *config.Config, filePath, articleName, videoURL string) (local string, skipped bool, err error) {
-	return downloadMediaFileContext(ctx, cfg, filePath, articleName, videoURL, "video")
+	return downloadMediaFileContext(ctx, cfg, filePath, articleName, videoURL, "video", nil)
+}
+
+// DownloadVideoIfMissingWithProgress streams a video to an atomic .part file
+// and reports progress while still supporting immediate cancellation.
+func DownloadVideoIfMissingWithProgress(ctx context.Context, cfg *config.Config, filePath, articleName, videoURL string, progress MediaProgressFunc) (local string, skipped bool, err error) {
+	return downloadMediaFileContext(ctx, cfg, filePath, articleName, videoURL, "video", progress)
 }

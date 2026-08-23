@@ -1,9 +1,49 @@
 package webapp
 
 import (
+	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestStoreMigratesDownloadDelayForExistingDatabase(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE tasks (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', album_url TEXT NOT NULL UNIQUE,
+		album_id TEXT NOT NULL UNIQUE, video_dir TEXT NOT NULL, interval_minutes INTEGER NOT NULL,
+		enabled INTEGER NOT NULL DEFAULT 1, full_scan_done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL, last_run_at TEXT NOT NULL DEFAULT '', next_run_at TEXT NOT NULL DEFAULT '',
+		last_status TEXT NOT NULL DEFAULT 'never', last_message TEXT NOT NULL DEFAULT '')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO tasks(name, album_url, album_id, video_dir, interval_minutes, created_at, updated_at)
+		VALUES('legacy', 'https://ifdian.net/album/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+		'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '/videos/legacy', 60, 'now', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	task, err := store.GetTask(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.DownloadDelaySeconds != 5 {
+		t.Fatalf("expected migrated default delay 5, got %d", task.DownloadDelaySeconds)
+	}
+}
 
 func testStore(t *testing.T) *Store {
 	t.Helper()

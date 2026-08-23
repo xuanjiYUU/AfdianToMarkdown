@@ -12,31 +12,33 @@ import (
 var albumIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 
 type Task struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	AlbumURL        string `json:"album_url"`
-	AlbumID         string `json:"album_id"`
-	VideoDir        string `json:"video_dir"`
-	IntervalMinutes int    `json:"interval_minutes"`
-	Enabled         bool   `json:"enabled"`
-	FullScanDone    bool   `json:"full_scan_done"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
-	LastRunAt       string `json:"last_run_at,omitempty"`
-	NextRunAt       string `json:"next_run_at,omitempty"`
-	LastStatus      string `json:"last_status"`
-	LastMessage     string `json:"last_message"`
-	SeenPosts       int    `json:"seen_posts"`
-	Downloaded      int    `json:"downloaded"`
+	ID                   int64  `json:"id"`
+	Name                 string `json:"name"`
+	AlbumURL             string `json:"album_url"`
+	AlbumID              string `json:"album_id"`
+	VideoDir             string `json:"video_dir"`
+	IntervalMinutes      int    `json:"interval_minutes"`
+	DownloadDelaySeconds int    `json:"download_delay_seconds"`
+	Enabled              bool   `json:"enabled"`
+	FullScanDone         bool   `json:"full_scan_done"`
+	CreatedAt            string `json:"created_at"`
+	UpdatedAt            string `json:"updated_at"`
+	LastRunAt            string `json:"last_run_at,omitempty"`
+	NextRunAt            string `json:"next_run_at,omitempty"`
+	LastStatus           string `json:"last_status"`
+	LastMessage          string `json:"last_message"`
+	SeenPosts            int    `json:"seen_posts"`
+	Downloaded           int    `json:"downloaded"`
 }
 
 type TaskInput struct {
-	Name            string `json:"name"`
-	AlbumURL        string `json:"album_url"`
-	VideoDir        string `json:"video_dir"`
-	IntervalMinutes int    `json:"interval_minutes"`
-	Enabled         bool   `json:"enabled"`
-	RunNow          bool   `json:"run_now"`
+	Name                 string `json:"name"`
+	AlbumURL             string `json:"album_url"`
+	VideoDir             string `json:"video_dir"`
+	IntervalMinutes      int    `json:"interval_minutes"`
+	DownloadDelaySeconds *int   `json:"download_delay_seconds"`
+	Enabled              bool   `json:"enabled"`
+	RunNow               bool   `json:"run_now"`
 }
 
 type SeenPost struct {
@@ -66,12 +68,12 @@ type Run struct {
 }
 
 type RunStats struct {
-	CheckedPosts int
-	NewPosts     int
-	Downloaded   int
-	Skipped      int
-	NoVideo      int
-	Failed       int
+	CheckedPosts int `json:"checked_posts"`
+	NewPosts     int `json:"new_posts"`
+	Downloaded   int `json:"downloaded"`
+	Skipped      int `json:"skipped"`
+	NoVideo      int `json:"no_video"`
+	Failed       int `json:"failed"`
 }
 
 type LogEntry struct {
@@ -122,6 +124,13 @@ func ValidateTaskInput(input *TaskInput) error {
 	}
 	if input.IntervalMinutes < 5 || input.IntervalMinutes > 43200 {
 		return fmt.Errorf("检查周期必须在 5 到 43200 分钟之间")
+	}
+	if input.DownloadDelaySeconds == nil {
+		defaultDelay := 5
+		input.DownloadDelaySeconds = &defaultDelay
+	}
+	if *input.DownloadDelaySeconds < 0 || *input.DownloadDelaySeconds > 60 {
+		return fmt.Errorf("视频下载间隔必须在 0 到 60 秒之间")
 	}
 	canonical, _, err := ParseAlbumURL(input.AlbumURL)
 	if err != nil {

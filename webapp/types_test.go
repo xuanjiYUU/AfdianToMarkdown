@@ -17,6 +17,18 @@ func TestValidateTaskInput(t *testing.T) {
 	if input.VideoDir != "/data/videos/album-b" {
 		t.Fatalf("unexpected clean video dir: %s", input.VideoDir)
 	}
+	if input.DownloadDelaySeconds == nil || *input.DownloadDelaySeconds != 5 {
+		t.Fatalf("expected default download delay 5, got %#v", input.DownloadDelaySeconds)
+	}
+}
+
+func TestValidateTaskInputAllowsZeroDownloadDelay(t *testing.T) {
+	delay := 0
+	input := TaskInput{AlbumURL: "https://ifdian.net/album/11111111111111111111111111111111",
+		VideoDir: "/videos", IntervalMinutes: 60, DownloadDelaySeconds: &delay}
+	if err := ValidateTaskInput(&input); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestValidateTaskInputRejectsUnsafeVideoDir(t *testing.T) {

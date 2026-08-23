@@ -50,6 +50,7 @@ func (s *Store) init() error {
 			album_id TEXT NOT NULL UNIQUE,
 			video_dir TEXT NOT NULL,
 			interval_minutes INTEGER NOT NULL,
+			download_delay_seconds INTEGER NOT NULL DEFAULT 5,
 			enabled INTEGER NOT NULL DEFAULT 1,
 			full_scan_done INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL,
@@ -110,10 +111,43 @@ func (s *Store) init() error {
 			return fmt.Errorf("initialize database: %w", err)
 		}
 	}
+	if err := s.ensureColumn("tasks", "download_delay_seconds", "INTEGER NOT NULL DEFAULT 5"); err != nil {
+		return err
+	}
 	return nil
 }
 
-const taskSelect = `SELECT t.id, t.name, t.album_url, t.album_id, t.video_dir, t.interval_minutes,
+func (s *Store) ensureColumn(table, column, definition string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + definition); err != nil {
+		return fmt.Errorf("migrate database column %s.%s: %w", table, column, err)
+	}
+	return nil
+}
+
+const taskSelect = `SELECT t.id, t.name, t.album_url, t.album_id, t.video_dir, t.interval_minutes, t.download_delay_seconds,
 	t.enabled, t.full_scan_done, t.created_at, t.updated_at, t.last_run_at,
 	t.next_run_at, t.last_status, t.last_message,
 	(SELECT COUNT(*) FROM seen_posts p WHERE p.task_id=t.id),
@@ -124,7 +158,7 @@ func scanTask(scanner interface{ Scan(...any) error }) (Task, error) {
 	var task Task
 	var enabled, fullScan int
 	err := scanner.Scan(&task.ID, &task.Name, &task.AlbumURL, &task.AlbumID, &task.VideoDir, &task.IntervalMinutes,
-		&enabled, &fullScan, &task.CreatedAt, &task.UpdatedAt, &task.LastRunAt,
+		&task.DownloadDelaySeconds, &enabled, &fullScan, &task.CreatedAt, &task.UpdatedAt, &task.LastRunAt,
 		&task.NextRunAt, &task.LastStatus, &task.LastMessage, &task.SeenPosts, &task.Downloaded)
 	task.Enabled = enabled != 0
 	task.FullScanDone = fullScan != 0
@@ -146,9 +180,9 @@ func (s *Store) CreateTask(input TaskInput) (Task, error) {
 		}
 	}
 	result, err := s.db.Exec(`INSERT INTO tasks
-		(name, album_url, album_id, video_dir, interval_minutes, enabled, created_at, updated_at, next_run_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, input.Name, input.AlbumURL, albumID, input.VideoDir,
-		input.IntervalMinutes, boolInt(input.Enabled), now.Format(time.RFC3339Nano),
+		(name, album_url, album_id, video_dir, interval_minutes, download_delay_seconds, enabled, created_at, updated_at, next_run_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, input.Name, input.AlbumURL, albumID, input.VideoDir,
+		input.IntervalMinutes, *input.DownloadDelaySeconds, boolInt(input.Enabled), now.Format(time.RFC3339Nano),
 		now.Format(time.RFC3339Nano), next)
 	if err != nil {
 		return Task{}, friendlyDBError(err)
@@ -183,11 +217,11 @@ func (s *Store) UpdateTask(id int64, input TaskInput) (Task, error) {
 		return Task{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	result, err := tx.Exec(`UPDATE tasks SET name=?, album_url=?, album_id=?, video_dir=?, interval_minutes=?,
+	result, err := tx.Exec(`UPDATE tasks SET name=?, album_url=?, album_id=?, video_dir=?, interval_minutes=?, download_delay_seconds=?,
 		enabled=?, updated_at=?, next_run_at=?, full_scan_done=CASE WHEN ? THEN 0 ELSE full_scan_done END,
 		last_status=CASE WHEN ? THEN 'never' ELSE last_status END,
 		last_message=CASE WHEN ? THEN '相册或下载目录已更换，等待首次扫描' ELSE last_message END WHERE id=?`,
-		input.Name, input.AlbumURL, albumID, input.VideoDir, input.IntervalMinutes, boolInt(input.Enabled),
+		input.Name, input.AlbumURL, albumID, input.VideoDir, input.IntervalMinutes, *input.DownloadDelaySeconds, boolInt(input.Enabled),
 		nowText(), next, boolInt(resetCache), boolInt(resetCache), boolInt(resetCache), id)
 	if err != nil {
 		return Task{}, friendlyDBError(err)

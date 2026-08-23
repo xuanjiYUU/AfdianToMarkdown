@@ -94,6 +94,10 @@
       <label>检查周期
         <div class="interval-field"><input id="interval-minutes" type="number" required min="5" max="43200" value="60"><span>分钟</span></div>
       </label>
+      <label>每个视频下载后的等待时间
+        <div class="interval-field"><input id="download-delay-seconds" type="number" required min="0" max="60" value="5"><span>秒</span></div>
+        <small class="field-help">默认 5 秒；设为 0 最快，但更容易触发爱发电或 CDN 限流。</small>
+      </label>
       <div class="check-grid">
         <label class="check"><input id="task-enabled" type="checkbox" checked><span><strong>启用定时器</strong><small>服务会按周期自动检查</small></span></label>
         <label class="check"><input id="run-now" type="checkbox" checked><span><strong>立即首次扫描</strong><small>创建或保存后立刻执行</small></span></label>

@@ -33,6 +33,48 @@ function statusLabel(status) {
   return ({ never: '未运行', running: '运行中', paused: '已暂停', success: '正常', partial: '部分失败', failed: '失败' })[status] || status || '未知';
 }
 
+function formatBytes(value) {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let size = bytes / 1024;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) { size /= 1024; index++; }
+  return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[index]}`;
+}
+
+function formatDuration(seconds) {
+  const value = Math.max(0, Math.round(Number(seconds) || 0));
+  if (value < 60) return `${value} 秒`;
+  if (value < 3600) return `${Math.floor(value / 60)}分${value % 60}秒`;
+  return `${Math.floor(value / 3600)}小时${Math.ceil((value % 3600) / 60)}分`;
+}
+
+function liveActivity(runner) {
+  const progress = runner.download;
+  const stats = runner.stats || {};
+  const statLine = `已检查 ${stats.checked_posts || 0} · 新发现 ${stats.new_posts || 0} · 本轮下载 ${stats.downloaded || 0} · 跳过 ${stats.skipped || 0} · 失败 ${stats.failed || 0}`;
+  let progressHTML = '';
+  if (progress) {
+    const knownTotal = progress.total_bytes > 0;
+    const width = knownTotal ? Math.max(0, Math.min(100, progress.percent || 0)) : 100;
+    const amount = knownTotal
+      ? `${formatBytes(progress.downloaded_bytes)} / ${formatBytes(progress.total_bytes)} · ${(progress.percent || 0).toFixed(1)}%`
+      : `${formatBytes(progress.downloaded_bytes)} · 总大小未知`;
+    const eta = knownTotal && progress.eta_seconds > 0 ? ` · 剩余约 ${formatDuration(progress.eta_seconds)}` : '';
+    progressHTML = `<div class="download-progress">
+      <div class="progress-head"><strong title="${escapeHTML(progress.file_name)}">${escapeHTML(progress.file_name)}</strong><span>${amount}</span></div>
+      <div class="progress-track ${knownTotal ? '' : 'indeterminate'}"><span style="width:${width}%"></span></div>
+      <p>${formatBytes(progress.bytes_per_second)}/s${eta} · 已用 ${formatDuration(progress.elapsed_seconds)}</p>
+    </div>`;
+  }
+  return `<div class="live-activity">
+    <div class="live-title"><span class="pulse-dot"></span><strong>${escapeHTML(runner.message || '正在运行')}</strong></div>
+    ${runner.current_post ? `<p class="live-post" title="${escapeHTML(runner.current_post)}">当前：${escapeHTML(runner.current_post)}</p>` : ''}
+    ${progressHTML}<p class="live-stats">${statLine}</p>
+  </div>`;
+}
+
 async function loadAll(showError = false) {
   try {
     const taskFilter = $('#log-task-filter').value || '0';
@@ -88,11 +130,13 @@ function renderTasks() {
       </div>
       <div class="task-metrics">
         <div class="metric"><span>周期</span><strong>${task.interval_minutes} 分钟</strong></div>
+        <div class="metric"><span>下载间隔</span><strong>${task.download_delay_seconds} 秒</strong></div>
         <div class="metric"><span>已缓存</span><strong>${task.seen_posts}</strong></div>
         <div class="metric"><span>已下载</span><strong>${task.downloaded}</strong></div>
         <div class="metric"><span>下次检查</span><strong>${task.enabled ? relativeTime(task.next_run_at) : '已停用'}</strong></div>
       </div>
       <p class="task-path" title="${escapeHTML(task.video_dir)}">下载到：${escapeHTML(task.video_dir)}</p>
+      ${running ? liveActivity(state.status.runner) : ''}
       <p class="task-message">${escapeHTML(task.last_message || (task.full_scan_done ? '增量缓存已就绪' : '等待首次扫描'))}<br><small>上次：${formatTime(task.last_run_at)}</small></p>
       <div class="task-actions">
         ${running ? `<button class="button small warning" data-action="pause-current" data-id="${task.id}">暂停当前工作</button>` : ''}
@@ -141,6 +185,7 @@ function openTaskDialog(task = null) {
   $('#album-url').value = task?.album_url || '';
   $('#video-dir').value = task?.video_dir || state.status?.default_video_dir || '';
   $('#interval-minutes').value = task?.interval_minutes || 60;
+  $('#download-delay-seconds').value = task?.download_delay_seconds ?? 5;
   $('#task-enabled').checked = task ? task.enabled : true;
   $('#run-now').checked = !task;
   $('#form-error').textContent = '';
@@ -154,6 +199,7 @@ async function saveTask(event) {
     name: $('#task-name').value.trim(), album_url: $('#album-url').value.trim(),
     video_dir: $('#video-dir').value.trim(),
     interval_minutes: Number($('#interval-minutes').value), enabled: $('#task-enabled').checked,
+    download_delay_seconds: Number($('#download-delay-seconds').value),
     run_now: $('#run-now').checked
   };
   try {
@@ -172,7 +218,7 @@ async function taskAction(event) {
     if (button.dataset.action === 'run') { await api(`/api/tasks/${task.id}/run`, { method: 'POST', body: '{}' }); toast('任务已加入队列'); }
     if (button.dataset.action === 'pause-current') { await api(`/api/tasks/${task.id}/pause`, { method: 'POST', body: '{}' }); toast('正在暂停当前工作'); }
     if (button.dataset.action === 'toggle') {
-      await api(`/api/tasks/${task.id}`, { method: 'PUT', body: JSON.stringify({ name: task.name, album_url: task.album_url, video_dir: task.video_dir, interval_minutes: task.interval_minutes, enabled: !task.enabled, run_now: false }) });
+      await api(`/api/tasks/${task.id}`, { method: 'PUT', body: JSON.stringify({ name: task.name, album_url: task.album_url, video_dir: task.video_dir, interval_minutes: task.interval_minutes, download_delay_seconds: task.download_delay_seconds, enabled: !task.enabled, run_now: false }) });
       toast(task.enabled ? '任务已暂停' : '任务已启用');
     }
     if (button.dataset.action === 'delete') {
@@ -220,4 +266,10 @@ $('#log-prev-page').addEventListener('click', () => { if (state.logPage.page > 1
 $('#log-next-page').addEventListener('click', () => { if (state.logPage.page < state.logPage.total_pages) { state.logPage.page++; loadAll(true); } });
 $('#delete-logs-button').addEventListener('click', deleteFilteredLogs);
 loadAll();
-setInterval(() => loadAll(false), 5000);
+setInterval(async () => {
+  try {
+    state.status = await api('/api/status');
+    renderStatus(); renderTasks();
+  } catch (error) { setServiceOffline(error.message); }
+}, 1000);
+setInterval(() => loadAll(false), 10000);
